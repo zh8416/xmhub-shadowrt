@@ -84,7 +84,7 @@ while :; do
     sysctl -w "net.ipv4.conf.$BR.proxy_arp=0" >/dev/null 2>&1
     CT_ACTUAL=$(cat "$STATE/ct-ip" 2>/dev/null | tr -d ' \r\n')
     if [ -n "$CT_ACTUAL" ]; then
-      ip route show | grep -q "$CT_ACTUAL/32 dev $BR " || {
+      ip route show | grep -qE "$CT_ACTUAL(/32)? dev $BR " || {
         ip route replace "$CT_ACTUAL/32" dev "$BR" src "$HOST_SRC" >/dev/null 2>&1
         log "CORRECT: restored proxy_arp route to $CT_ACTUAL"
       }

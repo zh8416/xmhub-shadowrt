@@ -150,11 +150,11 @@ uci -q delete network.lan6 || true
 
 if [ "\$IP_MODE" = "static" ]; then
   uci set network.lan.proto='static'
-  uci set network.lan.ipaddr='\$CT_IP'
+  uci set network.lan.ipaddr='$CT_IP'
   uci set network.lan.netmask='255.255.255.255'
-  uci set network.lan.gateway='\$DOCKER_GW'
+  uci set network.lan.gateway='$DOCKER_GW'
   uci -q delete network.lan.dns || true
-  uci add_list network.lan.dns='\$GW'
+  uci add_list network.lan.dns='$GW'
 else
   uci set network.lan.proto='dhcp'
   for k in ipaddr netmask gateway dns; do uci -q delete network.lan.\$k || true; done

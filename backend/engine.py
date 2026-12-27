@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.0.6'
+VERSION = '1.0.7'
 BASE = Path('/data/backup/plugins/shadowrt')
 STATE = BASE / 'state'
 PRE = BASE / 'pre'
