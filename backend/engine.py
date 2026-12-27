@@ -227,6 +227,14 @@ def sync_scripts():
 def ensure_dirs():
     with _lock:
         sync_scripts()
+        # A killed WSGI worker may leave a stale busy flag in progress.json.
+        try:
+            p = json.loads((STATE / 'progress.json').read_text(encoding='utf-8'))
+            if p.get('busy') and int(time.time()) - int(p.get('startedAt', 0)) > 180:
+                set_progress('', '上次任务已中断，已恢复可用状态', busy=False)
+                log('cleared stale busy progress')
+        except (OSError, ValueError):
+            pass
         run(['systemctl', 'daemon-reload'])
         run(['systemctl', 'enable', 'shadowrt-guard.service', 'shadowrt-boot.service'])
         if read_state_file('enabled', '0') == '1':
