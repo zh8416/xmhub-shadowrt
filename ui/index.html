@@ -93,7 +93,7 @@
               <div class="hg-dm-panel-head">
                 <div class="hg-dm-panel-title-wrap">
                   <span class="hg-dm-section-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg></span>
-                  <div><h2 class="hg-dm-panel-title">分身实例</h2><p class="hg-plugin-kicker">点击地址可打开分身管理页面，点「编辑」可修改地址与获取方式</p></div>
+                  <div><h2 class="hg-dm-panel-title">分身实例</h2><p class="hg-plugin-kicker">点击地址可打开分身管理页面，点「编辑」可修改地址、镜像来源或后台密码</p></div>
                 </div>
                 <span class="hg-dm-status-pill hg-pill-system">ShadoWRT</span>
               </div>
@@ -110,7 +110,7 @@
               <p class="hg-field-hint">「一键恢复宿主网络」仅在 APP 页面还能打开时使用：它会停掉分身、清理网络改动，并把 NAS 的网络逐项还原到安装前状态；配置、密码与硬盘数据会保留。它不修复分身内部的系统或插件问题；若 NAS 已断网、页面打不开，请断电重启 NAS（开机后会自动还原），或通过 SSH 执行离线恢复脚本 <code>/data/backup/plugins/shadowrt/rollback.sh</code>。</p>
             </section>
 
-            <footer class="hg-plugin-kicker" id="pluginVersion">插件版本 1.0.5 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="pluginVersion">插件版本 1.0.6 · ShadoWRT 旁路由</footer>
           </section>
 
           <section id="page-install" class="hg-workbench-stack page" role="tabpanel" hidden>
@@ -124,17 +124,9 @@
               </div>
 
               <div>
-                <label class="hg-field-label" for="cfgIpMode">IP 协议</label>
-                <select id="cfgIpMode" class="hg-input">
-                  <option value="static">静态地址</option>
-                  <option value="dhcp">从路由器获取 DHCP 地址</option>
-                </select>
-                <div class="hg-field-hint">只决定分身自己怎么拿地址，不会改动 NAS 或家里主路由的地址分配。</div>
-              </div>
-              <div id="staticIpWrap">
-                <label class="hg-field-label" for="cfgIp">分身地址</label>
+                <label class="hg-field-label" for="cfgIp">分身地址（静态）</label>
                 <input id="cfgIp" class="hg-input hg-tabular-nums" type="text" inputmode="decimal" placeholder="10.20.3.11" />
-                <div class="hg-field-hint">需与 NAS 在同一网段，且不能和 NAS（10.20.3.10）或主路由重复。</div>
+                <div class="hg-field-hint">本机只有一块网口且与 NAS 共用，分身固定使用静态地址；需与 NAS 在同一网段，且不能和 NAS（10.20.3.10）或主路由重复。</div>
               </div>
               <div>
                 <label class="hg-field-label" for="cfgGateway">网关</label>
@@ -157,7 +149,7 @@
                 <input id="cfgPassword" class="hg-input" type="password" autocomplete="new-password" placeholder="至少 8 位，首次安装必填" />
                 <div class="hg-field-hint" id="pwdHint">只用于登录分身后台，保存后不会在页面回显；不填则沿用已保存的密码。</div>
               </div>
-              <p class="hg-modal-warn-box">请不要在分身后台开启「DHCP 服务器 / DHCP 下发」：家里只能由主路由统一分配地址，分身若也下发地址会导致其他设备无法上网。插件已默认关闭并持续看护。</p>
+              <p class="hg-modal-warn-box">分身不能从主路由自动获取 DHCP 地址，必须固定使用静态地址；也不要在分身后台开启「DHCP 服务器 / DHCP 下发」：家里只能由主路由统一分配地址，分身若也下发地址会导致其他设备无法上网。插件已默认关闭并持续看护。</p>
 
               <div class="hg-wb-toolbar">
                 <span></span>
@@ -181,7 +173,7 @@
               <p class="hg-field-hint">安装不会改动 NAS 主网卡与 IP，宿主网络全程保持原样；分身通过主网卡转发与代答 ARP 接入局域网，不经过地址转换（NAT）。停止、恢复或卸载会逐项比对安装前的网络快照。详细说明与名词解释请见「说明」页。</p>
             </section>
 
-            <footer class="hg-plugin-kicker" id="installVersion">插件版本 1.0.5 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="installVersion">插件版本 1.0.6 · ShadoWRT 旁路由</footer>
           </section>
 
           <section id="page-images" class="hg-workbench-stack page" role="tabpanel" hidden>
@@ -202,7 +194,7 @@
               <p class="hg-field-hint">删除镜像不会删除分身配置或硬盘数据；分身正在运行时无法删除它所使用的镜像。</p>
             </section>
 
-            <footer class="hg-plugin-kicker" id="imagesVersion">插件版本 1.0.5 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="imagesVersion">插件版本 1.0.6 · ShadoWRT 旁路由</footer>
           </section>
 
           <section id="page-audit" class="hg-workbench-stack page" role="tabpanel" hidden>
@@ -217,7 +209,7 @@
               <div id="auditRows" class="hg-plugin-info-list"></div>
             </section>
 
-            <footer class="hg-plugin-kicker" id="auditVersion">插件版本 1.0.5 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="auditVersion">插件版本 1.0.6 · ShadoWRT 旁路由</footer>
           </section>
 
           <section id="page-about" class="hg-workbench-stack page" role="tabpanel" hidden>
@@ -234,14 +226,14 @@
 
                 <h3 class="hg-dm-panel-title" style="font-size:14px">三步开始使用</h3>
                 <p><strong>1. 到「安装」页填好配置</strong><br>
-                选择分身自己怎么拿地址（固定地址或从主路由自动获取），默认固定 <code>10.20.3.11</code>；设置一次分身后台密码，点「保存配置」。</p>
+                分身固定使用静态地址（默认 <code>10.20.3.11</code>），设置一次分身后台密码，点「保存配置」。</p>
                 <p><strong>2. 点「安装并启动」</strong><br>
                 首次会自动获取分身镜像（可提前在「镜像」页下载，也可选用官方原版或一键快速拉取的公开镜像），随后自动建立网络并启动分身。整个过程如有异常会立即自动回滚，不影响 NAS 联网。</p>
                 <p><strong>3. 打开分身管理页面</strong><br>
                 在「概览」里点击地址（如 <code>10.20.3.11</code>）即可进入分身后台，用刚才设置的密码登录；需要让某台设备走分身时，在那台设备的网络设置里把网关改成这个地址。</p>
 
-                <h3 class="hg-dm-panel-title" style="font-size:14px">重要提醒：请不要在分身里开启 DHCP 下发</h3>
-                <p>家里的地址分配只由主路由统一负责。「IP 协议」只是决定<strong>分身自己</strong>从主路由拿地址的方式，<strong>不会改动 NAS 或主路由的地址分配</strong>。请不要进入分身后台打开「DHCP 服务器 / DHCP 下发」：一旦分身也开始分配地址，其他设备可能拿不到 IP 或连不上网。插件已默认关闭该开关并持续看护，若检测到分身开始下发地址，会自动停止并还原到安装前的网络状态。</p>
+                <h3 class="hg-dm-panel-title" style="font-size:14px">重要提醒：分身固定静态地址，且不要开启 DHCP 下发</h3>
+                <p>本机只有一块网口，分身与 NAS 共用这块网卡和物理地址，DHCP 广播无法由分身直接送达主路由，因此分身只能固定使用静态地址（默认 <code>10.20.3.11</code>）。家里的地址分配只由主路由统一负责，请不要进入分身后台打开「DHCP 服务器 / DHCP 下发」：一旦分身也开始分配地址，其他设备可能拿不到 IP 或连不上网。插件已默认关闭该开关并持续看护，若检测到分身开始下发地址，会自动停止并还原到安装前的网络状态。</p>
 
                 <p>分身与 NAS 共用同一块网卡和同一个物理地址（MAC），数据由 NAS 直接转发，不做地址转换（NAT），因此不会改动 NAS 主网卡设置，也不会影响 NAS 自身联网。</p>
 
@@ -252,7 +244,7 @@
                 <ul>
                   <li><strong>旁路由</strong>：不替代家里主路由，只是给指定设备多一个可选择的上网出口。</li>
                   <li><strong>网关</strong>：设备上网时把数据交出去的「出入口地址」，主路由是 <code>10.20.0.1</code>，分身默认 <code>10.20.3.11</code>。</li>
-                  <li><strong>静态地址 / DHCP</strong>：前者固定用指定地址；后者由主路由自动分配地址，重启后地址可能变化。</li>
+                  <li><strong>静态地址</strong>：分身固定使用指定的地址，不会随重启变化；本机单网口架构下不能由主路由自动分配。</li>
                   <li><strong>DHCP 下发（DHCP 服务器）</strong>：给局域网其他设备分配地址的功能。家里只应由主路由开启，分身必须保持关闭。</li>
                   <li><strong>镜像</strong>：分身系统的安装文件。插件不内置镜像，可在「镜像」页提前下载，或首次安装时自动获取。</li>
                   <li><strong>官方原版 / 公开镜像</strong>：前者是原厂系统、没有预装额外插件（默认）；后者一键拉取更快，但带有第三方预置插件。</li>
@@ -260,7 +252,7 @@
               </div>
             </section>
 
-            <footer class="hg-plugin-kicker" id="aboutVersion">插件版本 1.0.5 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="aboutVersion">插件版本 1.0.6 · ShadoWRT 旁路由</footer>
           </section>
 
           <section id="page-uninstall" class="hg-workbench-stack page" role="tabpanel" hidden>
@@ -289,7 +281,7 @@
               </div>
             </section>
 
-            <footer class="hg-plugin-kicker" id="uninstallVersion">插件版本 1.0.5 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="uninstallVersion">插件版本 1.0.6 · ShadoWRT 旁路由</footer>
           </section>
         </main>
       </div>
@@ -303,7 +295,7 @@
           <div class="hg-modal-header">
             <div class="hg-modal-header-copy">
               <h2 id="instanceEditorTitle" class="hg-modal-title">编辑分身设置</h2>
-              <p class="hg-modal-subtitle">修改地址、获取方式、镜像来源或后台密码</p>
+              <p class="hg-modal-subtitle">修改地址、网关/DNS、镜像来源或后台密码</p>
             </div>
             <button type="button" class="hg-modal-close-btn" data-instance-close aria-label="关闭编辑窗口">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -311,14 +303,7 @@
           </div>
           <div class="hg-modal-body">
             <div>
-              <label class="hg-field-label" for="editIpMode">IP 协议</label>
-              <select id="editIpMode" class="hg-input">
-                <option value="static">静态地址</option>
-                <option value="dhcp">从路由器获取 DHCP 地址</option>
-              </select>
-            </div>
-            <div id="editStaticIpWrap">
-              <label class="hg-field-label" for="editIp">分身地址</label>
+              <label class="hg-field-label" for="editIp">分身地址（静态）</label>
               <input id="editIp" class="hg-input hg-tabular-nums" type="text" inputmode="decimal" />
             </div>
             <div>
@@ -351,6 +336,6 @@
       </div>
     </div>
   </div>
-  <script src="app.js?v=1.0.5" defer></script>
+  <script src="app.js?v=1.0.6" defer></script>
 </body>
 </html>

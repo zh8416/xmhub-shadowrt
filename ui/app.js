@@ -8,7 +8,7 @@
 const doc = document;
 const byId = id => doc.getElementById(id);
 const client = window.XiaomiPluginClient;
-const VERSION = '1.0.5';
+const VERSION = '1.0.6';
 const API_BASE = window.__MICRO_APP_PUBLIC_PATH__ || document.baseURI;
 
 let toastTimer = null, busy = false;
@@ -332,12 +332,10 @@ function renderAudit() {
 
 function renderConfig() {
   const cfg = (configData && configData.config) || {};
-  byId('cfgIpMode').value = cfg.ipMode || 'static';
   byId('cfgIp').value = cfg.ip || '10.20.3.11';
   byId('cfgGateway').value = cfg.gateway || '10.20.0.1';
   byId('cfgDns').value = cfg.dns || '10.20.0.1';
   byId('cfgImageMode').value = cfg.imageMode || 'official';
-  byId('staticIpWrap').hidden = byId('cfgIpMode').value !== 'static';
   byId('pwdHint').textContent = configData && configData.config && configData.config.passwordSet
     ? '已设置分身后台密码；留空则沿用原密码，填写新密码会覆盖。'
     : '只用于登录分身后台，至少 8 位；首次安装必填，保存后不会在页面回显。';
@@ -449,19 +447,17 @@ function closeInstanceEditor() {
 
 function openInstanceEditor() {
   const cfg = (configData && configData.config) || {};
-  byId('editIpMode').value = cfg.ipMode || 'static';
   byId('editIp').value = cfg.ip || '10.20.3.11';
   byId('editGateway').value = cfg.gateway || '10.20.0.1';
   byId('editDns').value = cfg.dns || '10.20.0.1';
   byId('editImageMode').value = cfg.imageMode || 'official';
-  byId('editStaticIpWrap').hidden = byId('editIpMode').value !== 'static';
   byId('editPassword').value = '';
   byId('instanceEditor').hidden = false;
 }
 
 function collectInstancePayload() {
   const payload = {
-    ipMode: byId('editIpMode').value,
+    ipMode: 'static',
     ip: byId('editIp').value.trim(),
     gateway: byId('editGateway').value.trim(),
     dns: byId('editDns').value.trim(),
@@ -567,16 +563,9 @@ function bindEvents() {
     try { const r = await api('audit'); auditData = r.entries || []; renderAudit(); }
     catch (exc) { showError(exc.message); }
   });
-  byId('cfgIpMode').addEventListener('change', () => {
-    byId('staticIpWrap').hidden = byId('cfgIpMode').value !== 'static';
-  });
-  byId('editIpMode').addEventListener('change', () => {
-    byId('editStaticIpWrap').hidden = byId('editIpMode').value !== 'static';
-  });
-
   byId('btnSaveConfig').addEventListener('click', () => {
     const payload = {
-      ipMode: byId('cfgIpMode').value,
+      ipMode: 'static',
       ip: byId('cfgIp').value.trim(),
       gateway: byId('cfgGateway').value.trim(),
       dns: byId('cfgDns').value.trim(),

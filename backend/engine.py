@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.0.5'
+VERSION = '1.0.6'
 BASE = Path('/data/backup/plugins/shadowrt')
 STATE = BASE / 'state'
 PRE = BASE / 'pre'
@@ -234,11 +234,19 @@ def read_state_file(name: str, default: str = '') -> str:
         return default
 
 
+def normalize_config(raw: dict) -> dict:
+    """读回历史配置时自动收敛到静态地址模式（本机单网口不支持 DHCP 客户端）。"""
+    cfg = {**DEFAULTS, **{k: v for k, v in raw.items() if k in DEFAULTS}}
+    if cfg.get('ipMode') != 'static':
+        cfg['ipMode'] = 'static'
+    return cfg
+
+
 def read_config() -> dict:
     try:
         raw = json.loads((STATE / 'config.json').read_text(encoding='utf-8'))
         if isinstance(raw, dict):
-            return {**DEFAULTS, **{k: v for k, v in raw.items() if k in DEFAULTS}}
+            return normalize_config(raw)
     except (OSError, ValueError):
         pass
     return dict(DEFAULTS)
@@ -370,7 +378,7 @@ def restore_instance_state(owner: str = '') -> bool:
     if not isinstance(data, dict):
         return False
     raw = data.get('config') if isinstance(data.get('config'), dict) else {}
-    cfg = {**DEFAULTS, **{k: v for k, v in raw.items() if k in DEFAULTS}}
+    cfg = normalize_config(raw)
     write_config(cfg)
     src_hash = folder / 'root_hash'
     if src_hash.is_file():
@@ -418,8 +426,10 @@ def validate_config(data: dict) -> dict:
     host_ip = vals['HOST_IP'].split('/')[0]
 
     ip_mode = data.get('ipMode', cfg['ipMode'])
-    if ip_mode not in ('static', 'dhcp'):
-        raise ValueError('IP 协议仅支持静态地址或从路由器获取 DHCP')
+    if ip_mode == 'dhcp':
+        raise ValueError('本机单网口架构下分身无法直接从主路由获取 DHCP 地址，请固定使用静态地址（默认 10.20.3.11）')
+    if ip_mode != 'static':
+        raise ValueError('IP 协议仅支持静态地址')
     image_mode = data.get('imageMode', cfg['imageMode'])
     if image_mode not in ('official', 'public'):
         raise ValueError('镜像来源仅支持官方原版或公开镜像')
@@ -828,11 +838,25 @@ def rollback_host(owner: str, action: str = '恢复宿主网络', keep_enabled: 
 
 
 def container_ip() -> str:
+    # Prefer the LAN-side address recorded by apply.sh, then the /32 LAN address
+    # inside the container; never surface the internal Docker subnet address.
+    ct_ip_file = STATE / 'ct-ip'
+    if ct_ip_file.is_file():
+        val = ct_ip_file.read_text(encoding='utf-8', errors='replace').strip()
+        if val:
+            return val
     rc, out, _ = run([str(DOCKER), 'exec', CT, 'ip', '-4', 'addr', 'show', 'dev', 'eth0'], timeout=20)
     if rc != 0:
         return ''
-    m = re.search(r'inet\s+(\d+\.\d+\.\d+\.\d+/\d+)', out)
-    return m.group(1) if m else ''
+    addrs = re.findall(r'\binet\s+(\d+\.\d+\.\d+\.\d+/\d+)', out)
+    configured = read_config().get('ip', '')
+    for addr in addrs:
+        if configured and addr.split('/')[0] == configured:
+            return addr
+    for addr in addrs:
+        if not addr.startswith(('172.30.', '172.17.')):
+            return addr
+    return ''
 
 
 def container_mac() -> str:
@@ -877,7 +901,7 @@ def adopt_instance(owner: str, data_dir: str) -> dict:
     if not isinstance(data, dict) or data.get('name') != CT:
         raise ValueError('实例清单内容不匹配')
     raw = data.get('config') if isinstance(data.get('config'), dict) else {}
-    cfg = validate_config(raw if raw else DEFAULTS)
+    cfg = validate_config(normalize_config(raw))
     write_config(cfg)
     src_hash = folder / 'root_hash'
     if src_hash.is_file():

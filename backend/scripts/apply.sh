@@ -1,6 +1,6 @@
 #!/bin/sh
 # ShadoWRT proxy_arp side-router deployment (pure POSIX sh)
-# Usage: sh /data/backup/plugins/shadowrt/apply.sh [static|dhcp]
+# Usage: sh /data/backup/plugins/shadowrt/apply.sh [static]
 # Runs entirely on the device; does not depend on the SSH session staying alive.
 # Never edits /etc/dhcpcd.conf, never restarts dhcpcd, and NEVER enslaves the
 # physical NIC enu1u3 to a bridge: on firmware 1.0.10.499 the r8152 USB NIC
@@ -51,7 +51,8 @@ fail() {
   exit 1
 }
 
-[ "$IP_MODE" = "static" ] || [ "$IP_MODE" = "dhcp" ] || fail "invalid ip mode: $IP_MODE"
+# Single-NIC proxy_arp requires a fixed LAN IP; DHCP client mode is unsupported.
+[ "$IP_MODE" = "static" ] || fail "invalid ip mode: $IP_MODE"
 [ -x "$DOCKER" ] || fail "docker client missing"
 "$DOCKER" image inspect "$IMG" >/dev/null 2>&1 || fail "image $IMG missing"
 [ -f "$STATE/root_hash" ] || fail "root hash file missing"
