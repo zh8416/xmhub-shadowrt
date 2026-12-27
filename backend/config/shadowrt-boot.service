@@ -1,6 +1,6 @@
 [Unit]
 Description=ShadoWRT boot self-heal
-After=network-online.target minas.boot_check.service
+After=network-online.target
 
 [Service]
 Type=oneshot
