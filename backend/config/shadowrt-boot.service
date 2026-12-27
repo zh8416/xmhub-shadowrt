@@ -1,0 +1,11 @@
+[Unit]
+Description=ShadoWRT boot self-heal
+After=network-online.target minas.boot_check.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /data/backup/plugins/shadowrt/boot.sh
+RemainAfterExit=true
+
+[Install]
+WantedBy=multi-user.target

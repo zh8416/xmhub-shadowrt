@@ -1,0 +1,4 @@
+* text=auto eol=lf
+backend/bin/* binary
+icon.png binary
+ui/icon.png binary
