@@ -8,7 +8,7 @@
 const doc = document;
 const byId = id => doc.getElementById(id);
 const client = window.XiaomiPluginClient;
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const API_BASE = window.__MICRO_APP_PUBLIC_PATH__ || document.baseURI;
 
 let toastTimer = null, busy = false;

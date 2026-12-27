@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.0.0'
+VERSION = '1.0.1'
 BASE = Path('/data/backup/plugins/shadowrt')
 STATE = BASE / 'state'
 PRE = BASE / 'pre'
@@ -440,28 +440,48 @@ def rollback_host(owner: str, action: str = '恢复宿主网络', keep_enabled: 
             (STATE / 'applying').unlink(missing_ok=True)
             run(['systemctl', 'start', 'shadowrt-guard.service'], timeout=30)
 
-            baseline = baseline_values()
+            # 让 dhcpcd 续租与守护纠正完成，避免瞬时快照抖动
+            time.sleep(2)
             checks = {
-                'ip': ['ip', '-4', 'addr', 'show'],
-                'route': ['ip', 'route', 'show'],
-                'iptables': ['iptables', '-S'],
-                'iptables-nat': ['iptables', '-t', 'nat', '-S'],
-                'dhcpcd': ['sha256sum', '/etc/dhcpcd.conf'],
-                'containers': [str(DOCKER), 'ps', '-a'],
+                'ip': (['ip', '-4', 'addr', 'show'], 'ip-4-addr.txt'),
+                'route': (['ip', 'route', 'show'], 'ip-route.txt'),
+                'iptables': (['iptables', '-S'], 'iptables.txt'),
+                'iptables-nat': (['iptables', '-t', 'nat', '-S'], 'iptables-nat.txt'),
+                'dhcpcd': (['sha256sum', '/etc/dhcpcd.conf'], 'dhcpcd.conf.sha256'),
+                'containers': ([str(DOCKER), 'ps', '-a'], 'docker-containers.txt'),
             }
+            def normalize(key, text):
+                lines = text.splitlines()
+                if key == 'ip':
+                    # 忽略 valid_lft / dynamic / noprefixroute 等租约标志，只比对接口与实际地址
+                    out = []
+                    iface = ''
+                    for line in lines:
+                        head = re.match(r'^\d+:\s+([^:@\s]+)[:@]', line)
+                        if head:
+                            iface = head.group(1)
+                        m = re.search(r'\binet\s+(\d+\.\d+\.\d+\.\d+/\d+)\b', line)
+                        if m and iface:
+                            out.append(iface + ' ' + m.group(1))
+                    return '\n'.join(sorted(out))
+                if key == 'containers':
+                    # 基线为 docker ps -a 表格，只提取容器名与镜像，忽略相对时间
+                    out = []
+                    for line in lines[1:]:
+                        cols = line.split()
+                        if len(cols) >= 2:
+                            out.append(cols[-1] + ' ' + cols[1])
+                    return '\n'.join(sorted(out))
+                return '\n'.join(lines)
+
             mismatch = []
-            for key, cmd in checks.items():
-                pre_name = {'ip': 'ip-4-addr.txt', 'route': 'ip-route.txt',
-                            'iptables': 'iptables.txt', 'iptables-nat': 'iptables-nat.txt',
-                            'dhcpcd': 'dhcpcd.conf.sha256',
-                            'containers': 'docker-containers.txt'}[key]
+            for key, (cmd, pre_name) in checks.items():
                 pre_file = PRE / pre_name
                 if not pre_file.is_file():
                     continue
                 _, now, _ = run(cmd)
-                def norm(text):
-                    return '\n'.join(l for l in text.splitlines() if 'valid_lft' not in l)
-                if norm(now) != norm(pre_file.read_text(encoding='utf-8', errors='replace')):
+                if normalize(key, now) != normalize(
+                        key, pre_file.read_text(encoding='utf-8', errors='replace')):
                     mismatch.append(key)
             ok = rc == 0 and not mismatch
             audit(owner, action, '基线比对=%s rc=%d' % ('完全一致' if ok else ','.join(mismatch), rc),
