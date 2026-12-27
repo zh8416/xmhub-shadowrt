@@ -19,6 +19,11 @@ mkdir -p "$STATE" "$BASE/logs"
 [ -f "$BASE/pre/baseline.txt" ] && . "$BASE/pre/baseline.txt"
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+# IFF_UP from sysfs (BusyBox "ip link show" omits the "state UP" token)
+link_up() {
+  F=$(cat "/sys/class/net/$1/flags" 2>/dev/null || echo 0)
+  [ $((F & 1)) -eq 1 ]
+}
 
 MODE=baseline
 [ -f "$STATE/mode" ] && MODE=$(cat "$STATE/mode" | tr -d ' \r\n')
@@ -45,34 +50,48 @@ while :; do
     fi
     rm -f "$COOLDOWN_FILE"
   fi
+  # Docker bridge teardown can asynchronously clear IFF_UP on the physical NIC
+  # even after IP/route were restored. Re-assert UP before any L3 check.
+  if ! link_up "$NIC"; then
+    if [ "$MODE" = "baseline" ] && ip link show dev "$NIC" | grep -q 'master '; then
+      ip link set "$NIC" nomaster >/dev/null 2>&1
+    fi
+    ip link set "$NIC" up >/dev/null 2>&1
+    link_up "$NIC" && log "CORRECT: brought $NIC UP"
+  fi
   L3_OK=1
   if [ "$MODE" = "bridge" ]; then
-    # Only correct enu1u3 after confirming the bridge already holds the host IP
-    if ip -4 addr show dev "$BR" 2>/dev/null | grep -q "$HOST_IP"; then
-      ip -4 addr show dev "$NIC" 2>/dev/null | grep -q "$HOST_IP" && {
-        ip -4 addr show dev "$NIC" | awk '/inet / {print $2}' | while read -r a; do
-          ip addr del "$a" dev "$NIC" >/dev/null 2>&1
-        done
-        log "CORRECT: stripped dhcpcd-rewritten address on $NIC"
-      }
-      # NOTE: BusyBox ip ignores "show default" filter, so always grep '^default ' explicitly.
-      ip route show | grep '^default ' | grep -v "dev $BR .* metric $METRIC" | grep -q "default via" && {
-        ip route replace default via "$GW" dev "$BR" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1
-        ip route show | grep '^default ' | while read -r line; do
-          case "$line" in
-            "default via $GW dev $BR"*"metric $METRIC"*) ;;
-            *) ip route del default ${line#default } >/dev/null 2>&1 ;;
-          esac
-        done
-        log "CORRECT: restored default route on $BR"
+    # proxy_arp mode: host NIC enu1u3 keeps its baseline IP/route and is NEVER
+    # enslaved to br-shadow. Forwarding relies on ip_forward + proxy_arp on
+    # enu1u3 + a /32 route to the container's LAN IP via br-shadow.
+    ip -4 addr show dev "$NIC" 2>/dev/null | grep -q "$HOST_IP" || {
+      ip -4 addr show dev "$NIC" | awk '/inet / {print $2}' | while read -r a; do
+        ip addr del "$a" dev "$NIC" >/dev/null 2>&1
+      done
+      ip addr add "$HOST_IP" dev "$NIC" >/dev/null 2>&1
+      log "CORRECT: restored baseline address on $NIC"
+    }
+    ip route show | grep '^default ' | grep -q "default via $GW dev $NIC .* metric $METRIC" || {
+      ip route replace default via "$GW" dev "$NIC" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1
+      log "CORRECT: restored baseline default route on $NIC"
+    }
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+    PVAL=$(cat "/proc/sys/net/ipv4/conf/$NIC/proxy_arp" 2>/dev/null || echo 0)
+    [ "$PVAL" = "1" ] || {
+      sysctl -w "net.ipv4.conf.$NIC.proxy_arp=1" >/dev/null 2>&1
+      log "CORRECT: enabled proxy_arp on $NIC"
+    }
+    sysctl -w "net.ipv4.conf.$BR.proxy_arp=0" >/dev/null 2>&1
+    CT_ACTUAL=$(cat "$STATE/ct-ip" 2>/dev/null | tr -d ' \r\n')
+    if [ -n "$CT_ACTUAL" ]; then
+      ip route show | grep -q "$CT_ACTUAL/32 dev $BR " || {
+        ip route replace "$CT_ACTUAL/32" dev "$BR" src "$HOST_SRC" >/dev/null 2>&1
+        log "CORRECT: restored proxy_arp route to $CT_ACTUAL"
       }
     fi
-    ip route show | grep '^default ' | grep -q "default via $GW dev $BR .* metric $METRIC" || {
-      ip route replace default via "$GW" dev "$BR" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1
-      log "CORRECT: restored bridge default route on $BR"
-    }
-    ip -4 addr show dev "$BR" 2>/dev/null | grep -q "$HOST_IP" || L3_OK=0
-    ip route show | grep '^default ' | grep -q "default via $GW dev $BR .* metric $METRIC" || L3_OK=0
+    ip -4 addr show dev "$NIC" 2>/dev/null | grep -q "$HOST_IP" || L3_OK=0
+    ip route show | grep '^default ' | grep -q "default via $GW dev $NIC .* metric $METRIC" || L3_OK=0
+    [ "$(cat "/proc/sys/net/ipv4/conf/$NIC/proxy_arp" 2>/dev/null || echo 0)" = "1" ] || L3_OK=0
   else
     ip -4 addr show dev "$NIC" 2>/dev/null | grep -q "$HOST_IP" || {
       ip addr add "$HOST_IP" dev "$NIC" >/dev/null 2>&1
@@ -92,6 +111,10 @@ while :; do
            log "CORRECT: removed competing default route: $line" ;;
       esac
     done
+    [ "$(cat "/proc/sys/net/ipv4/conf/$NIC/proxy_arp" 2>/dev/null || echo 0)" = "0" ] || {
+      sysctl -w "net.ipv4.conf.$NIC.proxy_arp=0" >/dev/null 2>&1
+      log "CORRECT: disabled proxy_arp on $NIC"
+    }
   fi
 
   NET_OK=1

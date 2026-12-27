@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.0.4'
+VERSION = '1.0.5'
 BASE = Path('/data/backup/plugins/shadowrt')
 STATE = BASE / 'state'
 PRE = BASE / 'pre'
@@ -716,12 +716,12 @@ def install_bridge(cfg: dict, owner: str):
             write_instance_manifest(cfg, image, owner)
             (STATE / 'enabled').write_text('1\n', encoding='utf-8')
             (STATE / 'cooldown').unlink(missing_ok=True)
-            set_progress('install', '正在应用桥接并启动分身（约需 30–60 秒）…')
+            set_progress('install', '正在配置分身网络并启动（约需 30–60 秒）…')
             rc, out, err = run(['/bin/sh', str(BASE / 'apply.sh'), cfg['ipMode']], timeout=180)
             if rc != 0:
                 detail = (BASE / 'logs' / 'apply.log').read_text(
                     encoding='utf-8', errors='replace').splitlines()[-8:]
-                raise RuntimeError('桥接部署失败并已自动回滚：' + ' | '.join(detail))
+                raise RuntimeError('分身部署失败并已自动回滚：' + ' | '.join(detail))
             audit(owner, '安装分身',
                   '模式=%s 镜像=%s 地址=%s' % (cfg['ipMode'], image, cfg['ip']))
             set_progress('', '安装完成', busy=False)
@@ -737,7 +737,8 @@ def install_bridge(cfg: dict, owner: str):
             set_progress('', str(exc)[:200], busy=False)
 
 
-def rollback_host(owner: str, action: str = '恢复宿主网络', keep_enabled: bool = False):
+def rollback_host(owner: str, action: str = '恢复宿主网络', keep_enabled: bool = False,
+                  cleanup: bool = False):
     """一键恢复宿主网络，并对照安装前快照做全量校验。"""
     with _lock:
         try:
@@ -761,8 +762,13 @@ def rollback_host(owner: str, action: str = '恢复宿主网络', keep_enabled: 
                 'iptables': (['iptables', '-S'], 'iptables.txt'),
                 'iptables-nat': (['iptables', '-t', 'nat', '-S'], 'iptables-nat.txt'),
                 'dhcpcd': (['sha256sum', '/etc/dhcpcd.conf'], 'dhcpcd.conf.sha256'),
-                'containers': ([str(DOCKER), 'ps', '-a'], 'docker-containers.txt'),
             }
+            if not cleanup:
+                # Cleanup intentionally deletes containers and Docker networks,
+                # so comparing those against the pre-install snapshot would
+                # always report a false mismatch.
+                checks['containers'] = ([str(DOCKER), 'ps', '-a'], 'docker-containers.txt')
+                checks['iptables-nat'] = (['iptables', '-t', 'nat', '-S'], 'iptables-nat.txt')
             def normalize(key, text):
                 lines = text.splitlines()
                 if key == 'ip':
@@ -945,16 +951,27 @@ def cleanup_host(owner: str) -> dict:
     """一键清理：还原宿主网络，按镜像智能识别并删除相关容器与镜像，清理宿主状态与兜底单元；保留机械盘数据。"""
     with _lock:
         set_progress('cleanup', '正在还原宿主网络并清理…')
-        ok = rollback_host(owner, '一键清理：还原宿主网络', keep_enabled=False)
+        ok = rollback_host(owner, '一键清理：还原宿主网络', keep_enabled=False, cleanup=True)
         # 守护随后会被移除，必须先确认基线默认路由已稳定，避免清理后无人补路由
         vals = baseline_values()
+        nic = vals['NIC']
         for _ in range(15):
+            # Docker bridge teardown can clear IFF_UP asynchronously; re-assert
+            # link UP before removing the guard so nobody is left to fix it.
+            run(['ip', 'link', 'set', nic, 'up'], timeout=10)
             _, routes, _ = run(['ip', 'route', 'show'], timeout=10)
-            if any(line.startswith('default via %s dev ' % vals['GW'])
-                   for line in routes.splitlines()):
+            _, flags, _ = run(['cat', '/sys/class/net/%s/flags' % nic], timeout=10)
+            try:
+                link_up = (int(flags.strip(), 16) & 1) == 1
+            except ValueError:
+                link_up = False
+            if link_up and any(
+                line.startswith('default via %s dev %s' % (vals['GW'], nic))
+                for line in routes.splitlines()
+            ):
                 break
             run(['ip', 'route', 'replace', 'default', 'via', vals['GW'],
-                 'dev', vals['NIC'], 'src', vals['HOST_SRC'], 'metric', vals['METRIC']],
+                 'dev', nic, 'src', vals['HOST_SRC'], 'metric', vals['METRIC']],
                 timeout=10)
             time.sleep(1)
         steps = ['宿主网络已还原' if ok else '宿主网络已执行还原，但基线比对存在差异']

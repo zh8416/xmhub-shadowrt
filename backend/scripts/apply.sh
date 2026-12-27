@@ -1,8 +1,13 @@
 #!/bin/sh
-# ShadoWRT phase-2 atomic bridge + container deployment
+# ShadoWRT proxy_arp side-router deployment (pure POSIX sh)
 # Usage: sh /data/backup/plugins/shadowrt/apply.sh [static|dhcp]
 # Runs entirely on the device; does not depend on the SSH session staying alive.
-# Never edits /etc/dhcpcd.conf and never restarts dhcpcd.
+# Never edits /etc/dhcpcd.conf, never restarts dhcpcd, and NEVER enslaves the
+# physical NIC enu1u3 to a bridge: on firmware 1.0.10.499 the r8152 USB NIC
+# locks up permanently in bridge promiscuous mode under side-router traffic,
+# requiring a power cycle. Instead the host forwards IP packets between
+# enu1u3 and the isolated Docker bridge br-shadow, and answers ARP for the
+# side-router IP via proxy_arp (no NAT, host MAC shared on the LAN).
 set -u
 
 BASE=/data/backup/plugins/shadowrt
@@ -20,9 +25,9 @@ HOST_SRC=10.20.3.10
 GW=10.20.0.1
 METRIC=1004
 CT_IP=10.20.3.11
-CT_MAC=02:5a:73:68:61:01
+DOCKER_IP=172.30.0.2
+DOCKER_GW=172.30.0.1
 IP_MODE=static
-IMG=istoreos-official:arm64
 DATA_DIR="$BASE/instances/$CT"
 
 mkdir -p "$STATE" "$BASE/logs"
@@ -51,7 +56,7 @@ fail() {
 "$DOCKER" image inspect "$IMG" >/dev/null 2>&1 || fail "image $IMG missing"
 [ -f "$STATE/root_hash" ] || fail "root hash file missing"
 
-log "=== APPLY START mode=$IP_MODE ==="
+log "=== APPLY START mode=$IP_MODE (proxy_arp, no host bridge) ==="
 
 # 1) Stop guard during the atomic transition, start 90s independent watchdog
 systemctl stop shadowrt-guard.service >/dev/null 2>&1
@@ -60,41 +65,28 @@ touch "$STATE/applying"
 nohup sh -c "sleep 90; if [ -f '$STATE/applying' ]; then echo \"\$(date '+%F %T') WATCHDOG: no success flag, rollback\" >> '$LOG'; sh '$BASE/rollback.sh' >> '$LOG' 2>&1; rm -f '$STATE/applying'; echo 0 > '$STATE/enabled'; echo baseline > '$STATE/mode'; systemctl start shadowrt-guard.service >/dev/null 2>&1; fi" >/dev/null 2>&1 &
 log "watchdog armed (90s)"
 
-# 2) Create private docker bridge (172.30.0.0/24 -> br-shadow)
+# 2) Create isolated private docker bridge (172.30.0.0/24 -> br-shadow).
+# enu1u3 is intentionally NOT enslaved; the host stays in normal non-promisc mode.
 if ! "$DOCKER" network inspect "$NET" >/dev/null 2>&1; then
   "$DOCKER" network create --driver bridge \
-    --subnet 172.30.0.0/24 --gateway 172.30.0.1 \
+    --subnet 172.30.0.0/24 --gateway "$DOCKER_GW" \
     --opt com.docker.network.bridge.name="$BR" \
     "$NET" >> "$LOG" 2>&1 || fail "create docker network"
 fi
 ip link show "$BR" >/dev/null 2>&1 || fail "bridge $BR not created"
-
-# 3) Atomic L3 migration to br-shadow (order verified on 2026-12-23)
-# BusyBox ip rejects "src" before an address exists on the target device,
-# so move the address first, then set routes; all steps run in one local script.
 ip link set "$BR" up >/dev/null 2>&1 || fail "bring up $BR"
-ip addr del "$HOST_IP" dev "$NIC" >/dev/null 2>&1
-ip link set "$NIC" nomaster >/dev/null 2>&1
-ip link set "$NIC" master "$BR" >/dev/null 2>&1 || fail "enslave $NIC"
-ip -4 addr show dev "$BR" 2>/dev/null | grep -q "$HOST_IP" || \
-  ip addr add "$HOST_IP" dev "$BR" >/dev/null 2>&1 || fail "addr add on $BR"
-ip link set "$NIC" up >/dev/null 2>&1
-ip route replace default via "$GW" dev "$BR" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1 || fail "route replace default"
-ip route replace 10.20.0.0/22 dev "$BR" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1
-ip route show | grep '^default ' | grep "dev $NIC " | while read -r line; do
-  ip route del default ${line#default } >/dev/null 2>&1
-done
-ip -4 addr show dev "$NIC" | awk '/inet / {print $2}' | while read -r a; do
-  ip addr del "$a" dev "$NIC" >/dev/null 2>&1
-done
-log "L3 migrated to $BR"
 
-ping -c 1 -W 2 "$GW" >/dev/null 2>&1 || fail "gateway unreachable after migration"
-ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 || fail "public net unreachable after migration"
-log "host connectivity OK after migration"
+# 3) Enable host IP forwarding + proxy_arp on the physical NIC only.
+# proxy_arp on br-shadow must stay 0 so the host never answers its own ARP.
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || fail "enable ip_forward"
+sysctl -w "net.ipv4.conf.$NIC.proxy_arp=1" >/dev/null 2>&1 || fail "enable proxy_arp"
+sysctl -w "net.ipv4.conf.$BR.proxy_arp=0" >/dev/null 2>&1 || true
+if [ "$IP_MODE" = "static" ]; then
+  ip route replace "$CT_IP/32" dev "$BR" src "$HOST_SRC" >/dev/null 2>&1 || fail "proxy_arp route"
+fi
+log "proxy_arp forwarding enabled on $NIC (host NIC untouched)"
 
 # 4) Start container with persistent data directory on the mechanical disk.
-# Back up historical UCI config into /root before uci-defaults can rewrite bind-mounted /etc/config.
 rm -rf "$DATA_DIR/root/history-config"
 if [ "$HISTORICAL" = "1" ]; then
   mkdir -p "$DATA_DIR/root/history-config"
@@ -102,8 +94,9 @@ if [ "$HISTORICAL" = "1" ]; then
 fi
 "$DOCKER" rm -f "$CT" >/dev/null 2>&1
 "$DOCKER" run -d --name "$CT" --hostname "$CT" \
-  --network "$NET" --ip 172.30.0.2 --mac-address "$CT_MAC" \
-  --privileged --restart unless-stopped \
+  --network "$NET" --ip "$DOCKER_IP" \
+  --cap-add NET_ADMIN --cap-add NET_RAW --cap-add SYS_ADMIN \
+  --restart unless-stopped \
   -v "$DATA_DIR/etc-config:/etc/config:rw" \
   -v "$DATA_DIR/root:/root:rw" \
   -v "$DATA_DIR/dropbear:/etc/dropbear:rw" \
@@ -119,8 +112,6 @@ done
 "$DOCKER" exec "$CT" sh -c "grep -q \"config interface 'lan'\" /etc/config/network" >/dev/null 2>&1 || fail "uci-defaults did not generate lan section"
 
 # 5) Build and run container init script (强制关闭 DHCP 服务端)
-# NOTE: iStoreOS 25.12.6 defaults lan to br-lan, which fails with NO_DEVICE inside
-# Docker. Modify the uci-defaults generated config with uci instead of overwriting it.
 ROOT_HASH=$(cat "$STATE/root_hash" | tr -d ' \r\n')
 cat > "$BASE/container-init.sh" <<INTEOF
 #!/bin/sh
@@ -129,9 +120,10 @@ HASH='$ROOT_HASH'
 IP_MODE='$IP_MODE'
 CT_IP='$CT_IP'
 GW='$GW'
+DOCKER_IP='$DOCKER_IP'
+DOCKER_GW='$DOCKER_GW'
 HISTORICAL='$HISTORICAL'
 
-# Wait for procd/ubus before calling /etc/init.d/network restart
 i=0
 while [ "\$i" -lt 20 ]; do
   ubus call system board >/dev/null 2>&1 && break
@@ -157,16 +149,23 @@ uci -q delete network.lan6 || true
 
 if [ "\$IP_MODE" = "static" ]; then
   uci set network.lan.proto='static'
-  uci set network.lan.ipaddr='$CT_IP'
-  uci set network.lan.netmask='255.255.252.0'
-  uci set network.lan.gateway='$GW'
+  uci set network.lan.ipaddr='\$CT_IP'
+  uci set network.lan.netmask='255.255.255.255'
+  uci set network.lan.gateway='\$DOCKER_GW'
   uci -q delete network.lan.dns || true
-  uci add_list network.lan.dns='$GW'
+  uci add_list network.lan.dns='\$GW'
 else
   uci set network.lan.proto='dhcp'
   for k in ipaddr netmask gateway dns; do uci -q delete network.lan.\$k || true; done
 fi
 uci commit network
+
+# Stop netifd and OpenWrt firewall: netifd would overwrite eth0, and the
+# default legacy iptables rules drop inbound packets from the LAN side-router IP.
+/etc/init.d/network disable >/dev/null 2>&1 || true
+/etc/init.d/network stop >/dev/null 2>&1 || true
+/etc/init.d/firewall disable >/dev/null 2>&1 || true
+/etc/init.d/firewall stop >/dev/null 2>&1 || true
 ip link set eth0 up
 sh /root/container-init-ip.sh
 sleep 2
@@ -207,76 +206,92 @@ chmod 600 /etc/shadow
 /etc/init.d/uhttpd enable >/dev/null 2>&1 || true
 /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
 grep -q '/etc/init.d/rpcd start' /etc/rc.local || sed -i '/^exit 0/i /etc/init.d/rpcd start >/dev/null 2>&1' /etc/rc.local
+grep -q '/etc/init.d/firewall stop' /etc/rc.local || sed -i '/^exit 0/i /etc/init.d/firewall stop >/dev/null 2>&1' /etc/rc.local
 grep -q 'container-init-ip.sh' /etc/rc.local || sed -i '/^exit 0/i sh /root/container-init-ip.sh >/dev/null 2>&1' /etc/rc.local
 echo '=== CONTAINER IP ==='
 ip -4 addr show dev eth0 | grep 'inet ' || true
 ip route show | head -5
 INTEOF
 chmod 644 "$BASE/container-init.sh"
-# Direct IP setup script (bind-mounted in /root): avoids /etc/init.d/network restart
-# failing on the fuse.cfs-backed /etc/config, and runs again on every container start.
+# Container IP script: Docker subnet address for host<->container plus a /32
+# LAN-side address for proxy_arp, with default route via the Docker gateway and
+# explicit src so return packets always carry the side-router LAN IP (no NAT).
 cat > "$DATA_DIR/root/container-init-ip.sh" <<IPEOF
 #!/bin/sh
 IP_MODE='$IP_MODE'
 CT_IP='$CT_IP'
-GW='$GW'
+DOCKER_IP='$DOCKER_IP'
+DOCKER_GW='$DOCKER_GW'
 ip link set eth0 up >/dev/null 2>&1
 ip -4 addr flush dev eth0 >/dev/null 2>&1
+ip addr add "\$DOCKER_IP/24" dev eth0 >/dev/null 2>&1
 if [ "\$IP_MODE" = "static" ]; then
-  ip addr add "\$CT_IP/22" dev eth0 >/dev/null 2>&1
-  ip route replace default via "\$GW" dev eth0 >/dev/null 2>&1
+  ip addr add "\$CT_IP/32" dev eth0 >/dev/null 2>&1
+  ip route replace default via "\$DOCKER_GW" dev eth0 src "\$CT_IP" >/dev/null 2>&1
+  echo "\$CT_IP" > /root/ct-ip
 else
-  udhcpc -i eth0 -n -q -t 6 >/dev/null 2>&1 || true
+  cat > /root/udhcpc-proxy.sh <<'UEOF'
+#!/bin/sh
+case "\$1" in
+  bound|renew)
+    ip -4 addr flush dev eth0 >/dev/null 2>&1
+    ip addr add "$DOCKER_IP/24" dev eth0 >/dev/null 2>&1
+    ip addr add "\$ip/32" dev eth0 >/dev/null 2>&1
+    ip route replace default via "$DOCKER_GW" dev eth0 src "\$ip" >/dev/null 2>&1
+    echo "\$ip" > /root/ct-ip
+    ;;
+esac
+UEOF
+  chmod 755 /root/udhcpc-proxy.sh
+  udhcpc -i eth0 -n -q -t 6 -s /root/udhcpc-proxy.sh >/dev/null 2>&1 || true
 fi
 IPEOF
 chmod 755 "$DATA_DIR/root/container-init-ip.sh"
 "$DOCKER" cp "$BASE/container-init.sh" "$CT:/root/container-init.sh" >> "$LOG" 2>&1 || fail "docker cp init"
 "$DOCKER" exec "$CT" sh /root/container-init.sh >> "$LOG" 2>&1 || fail "container init"
 
-# 6) Verify container IP came up, DHCP service is off, and connectivity works
+# 6) Register the container's actual LAN IP route for proxy_arp on the host.
+CT_ACTUAL=$("$DOCKER" exec "$CT" cat /root/ct-ip 2>/dev/null | tr -d ' \r\n')
+[ -n "$CT_ACTUAL" ] || CT_ACTUAL="$CT_IP"
+ip route replace "$CT_ACTUAL/32" dev "$BR" src "$HOST_SRC" >/dev/null 2>&1 || fail "host route to $CT_ACTUAL"
+echo "$CT_ACTUAL" > "$STATE/ct-ip"
+log "proxy_arp target=$CT_ACTUAL dev=$BR"
+
+# 7) Verify container IP, DHCP server off, and end-to-end connectivity
 i=0
 while [ "$i" -lt 12 ]; do
-  if [ "$IP_MODE" = "static" ]; then
-    "$DOCKER" exec "$CT" ip -4 addr show dev eth0 2>/dev/null | grep -q "$CT_IP/22" && break
-  else
-    "$DOCKER" exec "$CT" ip -4 addr show dev eth0 2>/dev/null | grep -q 'inet 10\.20\.' && break
-  fi
+  "$DOCKER" exec "$CT" ip -4 addr show dev eth0 2>/dev/null | grep -q "$CT_ACTUAL/32" && break
   i=$((i + 1))
   sleep 1
 done
-if [ "$IP_MODE" = "static" ]; then
-  "$DOCKER" exec "$CT" ip -4 addr show dev eth0 2>/dev/null | grep -q "$CT_IP/22" || fail "container static IP not applied"
-else
-  "$DOCKER" exec "$CT" ip -4 addr show dev eth0 2>/dev/null | grep -q 'inet 10\.20\.' || fail "container DHCP lease not obtained"
-fi
+"$DOCKER" exec "$CT" ip -4 addr show dev eth0 2>/dev/null | grep -q "$CT_ACTUAL/32" || fail "container LAN IP not applied"
 if "$DOCKER" exec "$CT" sh -c "netstat -lun 2>/dev/null | grep -qE ':67 |:547 '" 2>/dev/null; then
   fail "DHCP server detected inside container"
 fi
 ping_ok() {
+  sleep 2
   k=0
-  while [ "$k" -lt 3 ]; do
+  while [ "$k" -lt 6 ]; do
     "$@" >/dev/null 2>&1 && return 0
     k=$((k + 1))
-    sleep 1
+    sleep 2
   done
   return 1
 }
 ping_ok "$DOCKER" exec "$CT" ping -c 1 -W 2 "$GW" || fail "container -> gateway"
-ping_ok "$DOCKER" exec "$CT" ping -c 1 -W 2 "$HOST_SRC" || fail "container -> host"
-if [ "$IP_MODE" = "static" ]; then
-  ping_ok ping -c 1 -W 2 "$CT_IP" || fail "host -> container static IP"
-fi
+ping_ok "$DOCKER" exec "$CT" ping -c 1 -W 2 223.5.5.5 || fail "container -> public"
+ping_ok ping -c 1 -W 2 "$CT_ACTUAL" || fail "host -> container LAN IP"
 ping -c 1 -W 2 "$GW" >/dev/null 2>&1 || fail "host gateway final"
 ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 || fail "host public final"
 CUR_SHA=$(sha256sum /etc/dhcpcd.conf | awk '{print $1}')
 OLD_SHA=$(awk '{print $1}' "$PRE/dhcpcd.conf.sha256")
 [ "$CUR_SHA" = "$OLD_SHA" ] || fail "dhcpcd.conf changed"
 
-# 7) Success: switch guard mode, cancel watchdog
+# 8) Success: switch guard mode, cancel watchdog
 rm -f "$STATE/applying"
 echo bridge > "$STATE/mode"
 echo 0 > "$STATE/fail_count"
 systemctl start shadowrt-guard.service >/dev/null 2>&1
-log "=== APPLY SUCCESS mode=$IP_MODE ==="
-echo "CONTAINER_IP=$("$DOCKER" exec "$CT" ip -4 addr show dev eth0 | grep -m1 'inet ' | awk '{print $2}')"
+log "=== APPLY SUCCESS mode=$IP_MODE proxy_arp target=$CT_ACTUAL ==="
+echo "CONTAINER_IP=$CT_ACTUAL"
 exit 0

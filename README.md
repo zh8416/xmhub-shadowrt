@@ -21,7 +21,8 @@
 
 ## 重要边界
 
-- **IP 协议可自由选择**：静态地址（默认 `10.20.3.11/22`）或从主路由获取 DHCP；后者固定容器 MAC 并动态读取租约地址。
+- **IP 协议可自由选择**：静态地址（默认 `10.20.3.11`）或从主路由获取 DHCP；后者动态读取租约地址。
+- **网络方式**：分身通过宿主 IP 转发 + `proxy_arp` 接入局域网，无 NAT；NAS 主网卡 `enu1u3` 不加入任何桥、不进入混杂模式，分身与 NAS 共用宿主 MAC（这是为规避本机 RTL8153 USB 网卡在桥接混杂模式下卡死而做的取舍）。
 - **分身绝不提供 DHCP 下发**：安装页不提供该选项，后端拒绝 `dhcp_server` 字段；容器默认 `dhcp.lan.ignore=1`、禁用 dnsmasq/odhcpd 与 QuickStart 的 DHCP/DNS 引导；10 秒守护同时检查宿主与容器内 67/547 端口，一旦发现下发立即停容器并回滚。请不要在分身后台自行开启 DHCP 服务器。
 - **镜像不进插件包**：插件包仅含编排与看护代码。首次安装自动获取镜像，按 `docker.1panel.live`、`docker.1ms.run`、`docker.xuanyuan.me`、`hub.rat.dev`、`docker.m.daocloud.io` 顺序尝试加速器（公开镜像模式），或按官方源多源重试导入官方原版 armsr rootfs（默认）。若官方源不可达，也可通过 SSH 手动 `docker import` 为 `istoreos-official:arm64` 后重试。
 
