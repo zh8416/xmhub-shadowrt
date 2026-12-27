@@ -33,6 +33,7 @@
     justify-content: flex-end;
     flex-wrap: nowrap;
   }
+  .hg-segmented-group { flex-wrap: wrap; }
 }
   </style>
 </head>
@@ -66,6 +67,9 @@
             <div class="hg-segmented hg-segmented-group" role="tablist" aria-label="旁路由功能页签">
               <button type="button" class="hg-segmented-btn is-active" data-page="overview" role="tab" aria-current="page">概览</button>
               <button type="button" class="hg-segmented-btn" data-page="install" role="tab">安装</button>
+              <button type="button" class="hg-segmented-btn" data-page="images" role="tab">镜像</button>
+              <button type="button" class="hg-segmented-btn" data-page="audit" role="tab">操作记录</button>
+              <button type="button" class="hg-segmented-btn" data-page="about" role="tab">说明</button>
             </div>
           </div>
 
@@ -88,7 +92,7 @@
               <div class="hg-dm-panel-head">
                 <div class="hg-dm-panel-title-wrap">
                   <span class="hg-dm-section-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg></span>
-                  <div><h2 class="hg-dm-panel-title">分身实例</h2><p class="hg-plugin-kicker">点击地址可直接打开分身管理页面</p></div>
+                  <div><h2 class="hg-dm-panel-title">分身实例</h2><p class="hg-plugin-kicker">点击地址可打开分身管理页面，点「编辑」可修改地址与获取方式</p></div>
                 </div>
                 <span class="hg-dm-status-pill hg-pill-system">ShadoWRT</span>
               </div>
@@ -99,61 +103,13 @@
                   <button id="btnStart" class="hg-btn hg-btn-glass hg-btn-sm" type="button">启动</button>
                   <button id="btnStop" class="hg-btn hg-btn-glass hg-btn-sm" type="button">停止</button>
                   <button id="btnRestart" class="hg-btn hg-btn-glass hg-btn-sm" type="button">重启</button>
-                  <button id="btnRollback" class="hg-btn hg-btn-glass hg-btn-sm" type="button">恢复宿主网络</button>
+                  <button id="btnRollback" class="hg-btn hg-btn-glass hg-btn-sm" type="button">一键恢复宿主网络</button>
                 </div>
               </div>
+              <p class="hg-field-hint">「一键恢复宿主网络」用于分身内部异常、页面无法访问或网络异常时的应急还原：它会停掉分身、清理网络改动并逐项比对安装前快照；不会删除配置、密码或镜像。</p>
             </section>
 
-            <section class="hg-dm-panel">
-              <div class="hg-dm-panel-head">
-                <div class="hg-dm-panel-title-wrap">
-                  <span class="hg-dm-section-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg></span>
-                  <div><h2 class="hg-dm-panel-title">操作说明</h2><p class="hg-plugin-kicker">第一次使用请先阅读</p></div>
-                </div>
-                <button id="toggleHelp" class="hg-btn hg-btn-glass hg-btn-sm" type="button">展开说明</button>
-              </div>
-              <div id="helpBox" class="hg-modal-body" style="padding:0" hidden>
-                <h3 class="hg-dm-panel-title" style="font-size:14px">它能做什么</h3>
-                <p>在 NAS 里单独运行一个「路由分身」，让手机或电脑把上网网关指到它上面，就能使用分流、广告过滤、DNS 过滤等功能；NAS 本身的上网方式不受影响。</p>
-
-                <h3 class="hg-dm-panel-title" style="font-size:14px">三步开始使用</h3>
-                <p><strong>1. 到「安装」页填好配置</strong><br>
-                选择分身自己怎么拿地址（固定地址或从主路由自动获取），默认固定 <code>10.20.3.11</code>；设置一次分身后台密码，点「保存配置」。</p>
-                <p><strong>2. 点「安装并启动」</strong><br>
-                首次会自动获取分身镜像（可选用官方原版或一键快速拉取的公开镜像），随后自动建立网络并启动分身。整个过程如有异常会立即自动回滚，不影响 NAS 联网。</p>
-                <p><strong>3. 打开分身管理页面</strong><br>
-                在「分身实例」里点击地址（如 <code>10.20.3.11</code>）即可进入分身后台，用刚才设置的密码登录；需要让某台设备走分身时，在那台设备的网络设置里把网关改成这个地址。</p>
-
-                <h3 class="hg-dm-panel-title" style="font-size:14px">重要提醒：请不要在分身里开启 DHCP 下发</h3>
-                <p>家里的地址分配只由主路由统一负责。「IP 协议」只是决定<strong>分身自己</strong>从主路由拿地址的方式，<strong>不会改动 NAS 或主路由的地址分配</strong>。请不要进入分身后台打开「DHCP 服务器 / DHCP 下发」：一旦分身也开始分配地址，其他设备可能拿不到 IP 或连不上网。插件已默认关闭该开关并持续看护，若检测到分身开始下发地址，会自动停止并还原到安装前的网络状态。</p>
-
-                <h3 class="hg-dm-panel-title" style="font-size:14px">不想用了 / 出问题怎么办</h3>
-                <p>点「停止」或「卸载分身」即可把 NAS 网络完全还原到安装前的样子，不会动硬盘数据。即使页面打不开，也可以断电重启 NAS：开机看护会自动收敛回原厂单口网络，不需要恢复出厂设置。</p>
-
-                <h3 class="hg-dm-panel-title" style="font-size:14px">常见名词</h3>
-                <ul>
-                  <li><strong>旁路由</strong>：不替代家里主路由，只是给指定设备多一个可选择的上网出口。</li>
-                  <li><strong>网关</strong>：设备上网时把数据交出去的「出入口地址」，主路由是 <code>10.20.0.1</code>，分身默认 <code>10.20.3.11</code>。</li>
-                  <li><strong>静态地址 / DHCP</strong>：前者固定用指定地址；后者由主路由自动分配地址，重启后地址可能变化。</li>
-                  <li><strong>DHCP 下发（DHCP 服务器）</strong>：给局域网其他设备分配地址的功能。家里只应由主路由开启，分身必须保持关闭。</li>
-                  <li><strong>镜像</strong>：分身系统的安装文件。插件不内置镜像，首次安装时自动获取，不会占用插件包体积。</li>
-                  <li><strong>官方原版 / 公开镜像</strong>：前者是原厂系统、没有预装额外插件（默认）；后者一键拉取更快，但带有第三方预置插件。</li>
-                </ul>
-              </div>
-            </section>
-
-            <section class="hg-dm-panel">
-              <div class="hg-dm-panel-head">
-                <div class="hg-dm-panel-title-wrap">
-                  <span class="hg-dm-section-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></span>
-                  <div><h2 class="hg-dm-panel-title">操作记录</h2><p class="hg-plugin-kicker">最近的安装、停止与还原记录</p></div>
-                </div>
-                <button id="loadAudit" class="hg-btn hg-btn-glass hg-btn-sm" type="button">刷新记录</button>
-              </div>
-              <div id="auditRows" class="hg-plugin-info-list"></div>
-            </section>
-
-            <footer class="hg-plugin-kicker" id="pluginVersion">插件版本 1.0.2 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="pluginVersion">插件版本 1.0.3 · ShadoWRT 旁路由</footer>
           </section>
 
           <section id="page-install" class="hg-workbench-stack page" role="tabpanel" hidden>
@@ -193,7 +149,7 @@
                   <option value="official">官方原版（默认，无预置插件）</option>
                   <option value="public">公开镜像（一键快速拉取，含第三方预置插件）</option>
                 </select>
-                <div class="hg-field-hint">插件本身不含镜像，首次安装时自动获取，并自动尝试国内常用镜像加速。</div>
+                <div class="hg-field-hint">插件本身不含镜像，可先到「镜像」页提前下载；安装时会自动获取尚未就绪的镜像。</div>
               </div>
               <div>
                 <label class="hg-field-label" for="cfgPassword">分身后台密码</label>
@@ -221,10 +177,87 @@
                 </div>
               </div>
               <div id="capResult" class="hg-plugin-info-list"><p class="hg-field-hint">正在检测当前设备…</p></div>
-              <p class="hg-field-hint">安装时 NAS 的网络会短暂切换（约 1–3 秒），守护会全程看护；卸载会逐项比对安装前的网络快照，完全一致才算还原成功。如需详细说明与名词解释，请回到「概览」页展开「操作说明」。</p>
+              <p class="hg-field-hint">安装时 NAS 的网络会短暂切换（约 1–3 秒），守护会全程看护；卸载会逐项比对安装前的网络快照，完全一致才算还原成功。详细说明与名词解释请见「说明」页。</p>
             </section>
 
-            <footer class="hg-plugin-kicker" id="installVersion">插件版本 1.0.2 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="installVersion">插件版本 1.0.3 · ShadoWRT 旁路由</footer>
+          </section>
+
+          <section id="page-images" class="hg-workbench-stack page" role="tabpanel" hidden>
+            <section class="hg-dm-panel">
+              <div class="hg-dm-panel-head">
+                <div class="hg-dm-panel-title-wrap">
+                  <span class="hg-dm-section-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg></span>
+                  <div><h2 class="hg-dm-panel-title">镜像管理</h2><p class="hg-plugin-kicker">可提前下载或清理两种分身镜像；插件包本身不含镜像</p></div>
+                </div>
+                <button id="btnRefreshImages" class="hg-btn hg-btn-glass hg-btn-sm" type="button">刷新</button>
+              </div>
+              <div id="imageRows" class="hg-plugin-info-list"></div>
+              <div id="imageProgress" class="hg-progress-wrap" hidden>
+                <div class="hg-progress-meta"><span id="imgProgressLabel">准备中…</span><span id="imgProgressText" class="hg-progress-text-primary">0%</span></div>
+                <div class="hg-progress-track"><div id="imgProgressFill" class="hg-progress-fill hg-progress-tone-primary" style="width:0%"></div></div>
+                <div class="hg-progress-caption" id="imgProgressCaption">下载或导入可能耗时数分钟，可离开本页稍后回来查看。</div>
+              </div>
+              <p class="hg-field-hint">删除镜像不会删除分身配置或硬盘数据；分身正在运行时无法删除它所使用的镜像。</p>
+            </section>
+
+            <footer class="hg-plugin-kicker" id="imagesVersion">插件版本 1.0.3 · ShadoWRT 旁路由</footer>
+          </section>
+
+          <section id="page-audit" class="hg-workbench-stack page" role="tabpanel" hidden>
+            <section class="hg-dm-panel">
+              <div class="hg-dm-panel-head">
+                <div class="hg-dm-panel-title-wrap">
+                  <span class="hg-dm-section-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></span>
+                  <div><h2 class="hg-dm-panel-title">操作记录</h2><p class="hg-plugin-kicker">最近的安装、修改与还原记录</p></div>
+                </div>
+                <button id="loadAudit" class="hg-btn hg-btn-glass hg-btn-sm" type="button">刷新记录</button>
+              </div>
+              <div id="auditRows" class="hg-plugin-info-list"></div>
+            </section>
+
+            <footer class="hg-plugin-kicker" id="auditVersion">插件版本 1.0.3 · ShadoWRT 旁路由</footer>
+          </section>
+
+          <section id="page-about" class="hg-workbench-stack page" role="tabpanel" hidden>
+            <section class="hg-dm-panel">
+              <div class="hg-dm-panel-head">
+                <div class="hg-dm-panel-title-wrap">
+                  <span class="hg-dm-section-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg></span>
+                  <div><h2 class="hg-dm-panel-title">操作说明</h2><p class="hg-plugin-kicker">第一次使用请先阅读</p></div>
+                </div>
+              </div>
+              <div class="hg-modal-body" style="padding:0">
+                <h3 class="hg-dm-panel-title" style="font-size:14px">它能做什么</h3>
+                <p>在 NAS 里单独运行一个「路由分身」，让手机或电脑把上网网关指到它上面，就能使用分流、广告过滤、DNS 过滤等功能；NAS 本身的上网方式不受影响。</p>
+
+                <h3 class="hg-dm-panel-title" style="font-size:14px">三步开始使用</h3>
+                <p><strong>1. 到「安装」页填好配置</strong><br>
+                选择分身自己怎么拿地址（固定地址或从主路由自动获取），默认固定 <code>10.20.3.11</code>；设置一次分身后台密码，点「保存配置」。</p>
+                <p><strong>2. 点「安装并启动」</strong><br>
+                首次会自动获取分身镜像（可提前在「镜像」页下载，也可选用官方原版或一键快速拉取的公开镜像），随后自动建立网络并启动分身。整个过程如有异常会立即自动回滚，不影响 NAS 联网。</p>
+                <p><strong>3. 打开分身管理页面</strong><br>
+                在「概览」里点击地址（如 <code>10.20.3.11</code>）即可进入分身后台，用刚才设置的密码登录；需要让某台设备走分身时，在那台设备的网络设置里把网关改成这个地址。</p>
+
+                <h3 class="hg-dm-panel-title" style="font-size:14px">重要提醒：请不要在分身里开启 DHCP 下发</h3>
+                <p>家里的地址分配只由主路由统一负责。「IP 协议」只是决定<strong>分身自己</strong>从主路由拿地址的方式，<strong>不会改动 NAS 或主路由的地址分配</strong>。请不要进入分身后台打开「DHCP 服务器 / DHCP 下发」：一旦分身也开始分配地址，其他设备可能拿不到 IP 或连不上网。插件已默认关闭该开关并持续看护，若检测到分身开始下发地址，会自动停止并还原到安装前的网络状态。</p>
+
+                <h3 class="hg-dm-panel-title" style="font-size:14px">不想用了 / 出问题怎么办</h3>
+                <p>点「停止」或「卸载分身」即可把 NAS 网络完全还原到安装前的样子，不会动硬盘数据。如果分身内部异常、页面打不开或网络异常，可在「概览」点「一键恢复宿主网络」；即使页面进不去，断电重启 NAS 也会自动收敛回原厂单口网络，不需要恢复出厂设置。</p>
+
+                <h3 class="hg-dm-panel-title" style="font-size:14px">常见名词</h3>
+                <ul>
+                  <li><strong>旁路由</strong>：不替代家里主路由，只是给指定设备多一个可选择的上网出口。</li>
+                  <li><strong>网关</strong>：设备上网时把数据交出去的「出入口地址」，主路由是 <code>10.20.0.1</code>，分身默认 <code>10.20.3.11</code>。</li>
+                  <li><strong>静态地址 / DHCP</strong>：前者固定用指定地址；后者由主路由自动分配地址，重启后地址可能变化。</li>
+                  <li><strong>DHCP 下发（DHCP 服务器）</strong>：给局域网其他设备分配地址的功能。家里只应由主路由开启，分身必须保持关闭。</li>
+                  <li><strong>镜像</strong>：分身系统的安装文件。插件不内置镜像，可在「镜像」页提前下载，或首次安装时自动获取。</li>
+                  <li><strong>官方原版 / 公开镜像</strong>：前者是原厂系统、没有预装额外插件（默认）；后者一键拉取更快，但带有第三方预置插件。</li>
+                </ul>
+              </div>
+            </section>
+
+            <footer class="hg-plugin-kicker" id="aboutVersion">插件版本 1.0.3 · ShadoWRT 旁路由</footer>
           </section>
         </main>
       </div>
@@ -232,8 +265,60 @@
       <div id="toastHost" class="hg-toast-host" hidden>
         <div id="toast" class="hg-toast-banner hg-modal-info-box" role="status"><span class="hg-toast-text"></span></div>
       </div>
+
+      <div id="instanceEditor" class="hg-modal-overlay" hidden>
+        <div class="hg-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="instanceEditorTitle">
+          <div class="hg-modal-header">
+            <div class="hg-modal-header-copy">
+              <h2 id="instanceEditorTitle" class="hg-modal-title">编辑分身设置</h2>
+              <p class="hg-modal-subtitle">修改地址、获取方式、镜像来源或后台密码</p>
+            </div>
+            <button type="button" class="hg-modal-close-btn" data-instance-close aria-label="关闭编辑窗口">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
+          <div class="hg-modal-body">
+            <div>
+              <label class="hg-field-label" for="editIpMode">IP 协议</label>
+              <select id="editIpMode" class="hg-input">
+                <option value="static">静态地址</option>
+                <option value="dhcp">从路由器获取 DHCP 地址</option>
+              </select>
+            </div>
+            <div id="editStaticIpWrap">
+              <label class="hg-field-label" for="editIp">分身地址</label>
+              <input id="editIp" class="hg-input hg-tabular-nums" type="text" inputmode="decimal" />
+            </div>
+            <div>
+              <label class="hg-field-label" for="editGateway">网关</label>
+              <input id="editGateway" class="hg-input hg-tabular-nums" type="text" inputmode="decimal" />
+            </div>
+            <div>
+              <label class="hg-field-label" for="editDns">DNS</label>
+              <input id="editDns" class="hg-input hg-tabular-nums" type="text" inputmode="decimal" />
+            </div>
+            <div>
+              <label class="hg-field-label" for="editImageMode">镜像来源</label>
+              <select id="editImageMode" class="hg-input">
+                <option value="official">官方原版（默认，无预置插件）</option>
+                <option value="public">公开镜像（一键快速拉取，含第三方预置插件）</option>
+              </select>
+            </div>
+            <div>
+              <label class="hg-field-label" for="editPassword">分身后台密码（留空沿用原密码）</label>
+              <input id="editPassword" class="hg-input" type="password" autocomplete="new-password" placeholder="至少 8 位" />
+            </div>
+            <p class="hg-field-hint">如果分身正在运行，点「保存并重启生效」会先还原宿主网络再按新配置启动；「仅保存配置」下次启动时生效。</p>
+          </div>
+          <div class="hg-modal-footer">
+            <button type="button" class="hg-btn hg-btn-glass" data-instance-close>取消</button>
+            <button type="button" id="editSaveOnly" class="hg-btn hg-btn-glass">仅保存配置</button>
+            <button type="button" id="editSaveRestart" class="hg-btn hg-btn-primary">保存并重启生效</button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
-  <script src="app.js?v=1.0.2" defer></script>
+  <script src="app.js?v=1.0.3" defer></script>
 </body>
 </html>

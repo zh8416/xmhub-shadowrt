@@ -67,9 +67,21 @@ while :; do
         log "CORRECT: restored default route on $BR"
       }
     fi
+    ip route show | grep '^default ' | grep -q "default via $GW dev $BR .* metric $METRIC" || {
+      ip route replace default via "$GW" dev "$BR" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1
+      log "CORRECT: restored bridge default route on $BR"
+    }
     ip -4 addr show dev "$BR" 2>/dev/null | grep -q "$HOST_IP" || L3_OK=0
     ip route show | grep '^default ' | grep -q "default via $GW dev $BR .* metric $METRIC" || L3_OK=0
   else
+    ip -4 addr show dev "$NIC" 2>/dev/null | grep -q "$HOST_IP" || {
+      ip addr add "$HOST_IP" dev "$NIC" >/dev/null 2>&1
+      log "CORRECT: restored baseline address on $NIC"
+    }
+    ip route show | grep '^default ' | grep -q "default via $GW dev $NIC .* metric $METRIC" || {
+      ip route replace default via "$GW" dev "$NIC" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1
+      log "CORRECT: restored baseline default route on $NIC"
+    }
     ip -4 addr show dev "$NIC" 2>/dev/null | grep -q "$HOST_IP" || L3_OK=0
     ip route show | grep '^default ' | grep -q "default via $GW dev $NIC .* metric $METRIC" || L3_OK=0
     # Baseline mode: remove any competing default route (e.g. drill injected)

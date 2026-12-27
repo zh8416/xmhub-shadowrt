@@ -64,7 +64,7 @@ def _background(fn, *args):
 
 
 def _dispatch(action, owner, data):
-    readonly = {'status', 'get_config', 'capabilities', 'audit'}
+    readonly = {'status', 'get_config', 'capabilities', 'audit', 'images'}
     if action == 'status':
         return engine.status()
     if action == 'get_config':
@@ -75,6 +75,8 @@ def _dispatch(action, owner, data):
         return engine.capabilities()
     if action == 'audit':
         return {'ok': True, 'entries': engine.audit_entries()}
+    if action == 'images':
+        return {'ok': True, 'images': engine.image_details(), 'progress': engine.get_progress()}
 
     if action == 'save_config':
         cfg = engine.validate_config(data)
@@ -91,11 +93,19 @@ def _dispatch(action, owner, data):
 
     if action == 'prepare_image':
         cfg = engine.read_config()
+        mode = data.get('imageMode')
+        if mode is not None:
+            if mode not in ('official', 'public'):
+                raise ValueError('镜像来源无效')
+            cfg = {**cfg, 'imageMode': mode}
         if engine.get_progress().get('busy'):
             return {'ok': False, 'error': '已有任务进行中，请稍候'}
-        engine.set_progress('prepare_image', '正在准备镜像…')
+        engine.set_progress('prepare_image', '正在准备镜像…', percent=1)
         _background(_prepare_image_task, cfg, owner)
-        return {'ok': True, 'queued': True, 'message': '已开始准备分身镜像，可在概览页查看进度。'}
+        return {'ok': True, 'queued': True, 'message': '已开始准备分身镜像，可在「镜像」页查看进度。'}
+
+    if action == 'delete_image':
+        return engine.delete_image(data.get('imageMode'), owner)
 
     if action in ('install', 'start', 'restart'):
         if engine.get_progress().get('busy'):
@@ -145,7 +155,7 @@ def application(environ, start_response):
         return _respond(start_response, '404 Not Found', {'ok': False, 'error': 'Not found'})
     action = path[5:].strip('/')
     method = environ.get('REQUEST_METHOD', 'GET')
-    readonly = {'status', 'get_config', 'capabilities', 'audit'}
+    readonly = {'status', 'get_config', 'capabilities', 'audit', 'images'}
     if method == 'GET':
         if action not in readonly:
             return _respond(start_response, '405 Method Not Allowed', {'ok': False, 'error': 'Use POST'})

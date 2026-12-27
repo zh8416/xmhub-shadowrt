@@ -31,27 +31,42 @@ if [ -x "$DOCKER" ]; then
   "$DOCKER" network rm "$NET" >/dev/null 2>&1 && log "removed network $NET"
 fi
 
-# 2) Ensure physical NIC is up with the baseline address (before tearing down bridge)
-ip link set "$NIC" up >/dev/null 2>&1
-ip -4 addr show dev "$NIC" | awk '/inet / {print $2}' | while read -r a; do
-  [ "$a" = "$HOST_IP" ] || ip addr del "$a" dev "$NIC" >/dev/null 2>&1
+# 2) Wait until the kernel has fully released the bridge slave before configuring L3.
+# docker network rm is asynchronous; racing it left the host without a default route.
+i=0
+while [ "$i" -lt 12 ]; do
+  ip link show "$BR" >/dev/null 2>&1 || break
+  ip link set "$NIC" nomaster >/dev/null 2>&1
+  i=$((i + 1))
+  sleep 1
 done
-ip -4 addr show dev "$NIC" | grep -q "$HOST_IP" || \
-  ip addr add "$HOST_IP" dev "$NIC" >/dev/null 2>&1
-
-# 3) Install baseline default route first so there is never a route-less window
-ip route replace default via "$GW" dev "$NIC" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1
-
-# 4) Tear down bridge and release its slave
 if ip link show "$BR" >/dev/null 2>&1; then
   ip link set "$NIC" nomaster >/dev/null 2>&1
   ip addr flush dev "$BR" >/dev/null 2>&1
   ip link set "$BR" down >/dev/null 2>&1
   ip link del "$BR" >/dev/null 2>&1
-  log "removed bridge $BR"
+  log "removed leftover bridge $BR"
 fi
+ip link set "$NIC" nomaster >/dev/null 2>&1
+ip link set "$NIC" up >/dev/null 2>&1
 
-# 5) Remove any competing default routes
+# 3) Restore baseline address and default route with retries (BusyBox ip may reject
+# L3 changes while docker is still tearing down the bridge).
+i=0
+while [ "$i" -lt 12 ]; do
+  ip -4 addr show dev "$NIC" | awk '/inet / {print $2}' | while read -r a; do
+    [ "$a" = "$HOST_IP" ] || ip addr del "$a" dev "$NIC" >/dev/null 2>&1
+  done
+  ip -4 addr show dev "$NIC" | grep -q "$HOST_IP" || \
+    ip addr add "$HOST_IP" dev "$NIC" >/dev/null 2>&1
+  ip route replace default via "$GW" dev "$NIC" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1
+  ip route show | grep '^default ' | grep -q "default via $GW dev $NIC .* metric $METRIC" && break
+  i=$((i + 1))
+  sleep 1
+done
+log "baseline L3 restore attempts=$i"
+
+# 4) Remove any competing default routes
 # NOTE: BusyBox ip ignores "show default" filter, so always grep '^default ' explicitly.
 ip route show | grep '^default ' | while read -r line; do
   case "$line" in
@@ -59,8 +74,15 @@ ip route show | grep '^default ' | while read -r line; do
     *) ip route del default ${line#default } >/dev/null 2>&1 ;;
   esac
 done
-ip route show | grep '^default ' | grep -q "default via $GW dev $NIC .* metric $METRIC" || \
+# 5) Guarantee the baseline default route exists after competing cleanup
+i=0
+while [ "$i" -lt 6 ]; do
+  ip route show | grep '^default ' | grep -q "default via $GW dev $NIC .* metric $METRIC" && break
   ip route replace default via "$GW" dev "$NIC" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1
+  ip route show | grep '^default ' | grep -q "default via $GW dev $NIC .* metric $METRIC" && break
+  i=$((i + 1))
+  sleep 1
+done
 
 # 6) Clear proxy_arp if it was enabled
 sysctl -w "net.ipv4.conf.$NIC.proxy_arp=0" >/dev/null 2>&1

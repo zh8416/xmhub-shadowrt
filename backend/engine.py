@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.0.2'
+VERSION = '1.0.3'
 BASE = Path('/data/backup/plugins/shadowrt')
 STATE = BASE / 'state'
 PRE = BASE / 'pre'
@@ -74,7 +74,7 @@ DEFAULTS = {
 }
 
 _lock = threading.RLock()
-_progress = {'busy': False, 'task': '', 'message': '', 'startedAt': 0}
+_progress = {'busy': False, 'task': '', 'message': '', 'percent': 0, 'startedAt': 0}
 
 
 def log(message: str):
@@ -97,8 +97,11 @@ def audit(owner: str, action: str, detail: str, result: str = '成功'):
         pass
 
 
-def set_progress(task: str, message: str, busy: bool = True):
+def set_progress(task: str, message: str, busy: bool = True, percent=None):
+    if percent is None:
+        percent = 0 if not busy else _progress.get('percent', 0)
     _progress.update({'busy': busy, 'task': task, 'message': message,
+                      'percent': max(0, min(100, int(percent))),
                       'startedAt': int(time.time())})
     try:
         STATE.mkdir(parents=True, exist_ok=True)
@@ -311,26 +314,83 @@ def image_exists(name: str) -> bool:
     return rc == 0
 
 
+def _pull_with_progress(ref: str) -> bool:
+    proc = subprocess.Popen([str(DOCKER), 'pull', ref],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    last = 0
+    for raw in proc.stdout:
+        try:
+            obj = json.loads(raw.decode('utf-8', 'replace').strip())
+        except ValueError:
+            continue
+        detail = obj.get('progressDetail') or {}
+        cur, tot = detail.get('current'), detail.get('total')
+        if isinstance(cur, int) and isinstance(tot, int) and tot > 0:
+            pct = min(88, int(cur * 88 / tot))
+            if pct > last:
+                last = pct
+                set_progress('prepare_image',
+                             '正在拉取 %s：%s' % (ref.split('/')[0], obj.get('status', '下载中')),
+                             percent=pct)
+    proc.wait(timeout=600)
+    return proc.returncode == 0
+
+
+def _download_with_progress(url: str, dest: Path) -> bool:
+    _, head, _ = run(['curl', '-k', '-sIL', '--max-time', '20', url], timeout=30)
+    expected = 0
+    for line in reversed(head.splitlines()):
+        if line.lower().startswith('content-length:'):
+            try:
+                expected = int(line.split(':', 1)[1].strip())
+                break
+            except ValueError:
+                pass
+    if not expected:
+        expected = 180 * 1024 * 1024
+    proc = subprocess.Popen(
+        ['curl', '-k', '-fL', '--connect-timeout', '15', '--max-time', '900', url],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    got = 0
+    last = 0
+    with dest.open('wb') as fp:
+        while True:
+            chunk = proc.stdout.read(262144)
+            if not chunk:
+                break
+            fp.write(chunk)
+            got += len(chunk)
+            pct = min(65, int(got * 65 / expected))
+            if pct > last:
+                last = pct
+                set_progress('prepare_image', '正在下载官方原版固件…', percent=pct)
+    _, err = proc.communicate(timeout=30)
+    return proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 50 * 1024 * 1024
+
+
 def pull_public_image() -> str:
     """按国内镜像加速器顺序尝试，最后回退直连。"""
     if image_exists(IMG_PUBLIC):
+        set_progress('prepare_image', '公开镜像已就绪', percent=100)
         return IMG_PUBLIC
     candidates = [m + '/' + PUBLIC_SOURCE for m in DOCKER_MIRRORS] + [PUBLIC_SOURCE]
     errors = []
     for ref in candidates:
-        set_progress('prepare_image', '正在尝试拉取镜像：' + ref.split('/')[0])
-        rc, _, err = run([str(DOCKER), 'pull', ref], timeout=600)
-        if rc == 0:
+        set_progress('prepare_image', '正在尝试拉取镜像：' + ref.split('/')[0], percent=2)
+        if _pull_with_progress(ref):
+            set_progress('prepare_image', '正在整理镜像标签…', percent=95)
             rc2, _, _ = run([str(DOCKER), 'tag', ref, IMG_PUBLIC], timeout=30)
             if rc2 == 0:
+                set_progress('prepare_image', '公开镜像已就绪', percent=100)
                 return IMG_PUBLIC
-        errors.append(ref.split('/')[0] + ':' + err.strip()[-120:])
-    raise RuntimeError('镜像拉取失败，已尝试全部加速器与直连：' + '; '.join(errors[:3]))
+        errors.append(ref.split('/')[0])
+    raise RuntimeError('镜像拉取失败，已尝试全部加速器与直连：' + ', '.join(errors))
 
 
 def prepare_official_image() -> str:
     """优先复用本机官方原版镜像，否则按官方源多源重试提取 rootfs 并导入。"""
     if image_exists(IMG_OFFICIAL):
+        set_progress('prepare_image', '官方原版镜像已就绪', percent=100)
         return IMG_OFFICIAL
     tmp = BASE / 'tmp'
     tmp.mkdir(parents=True, exist_ok=True)
@@ -342,17 +402,15 @@ def prepare_official_image() -> str:
     img = tmp / filename
     ok = False
     for url in urls:
-        set_progress('prepare_image', '正在从官方源获取固件：' + url.split('/')[2])
-        rc, _, _ = run(['curl', '-k', '-fL', '--connect-timeout', '15',
-                        '--max-time', '900', '-o', str(img), url], timeout=960)
-        if rc == 0 and img.is_file() and img.stat().st_size > 50 * 1024 * 1024:
+        set_progress('prepare_image', '正在从官方源获取固件：' + url.split('/')[2], percent=2)
+        if _download_with_progress(url, img):
             ok = True
             break
     if not ok:
         raise RuntimeError('官方原版镜像获取失败；可通过 SSH 导入后重试，或改用公开镜像模式')
     try:
+        set_progress('prepare_image', '正在解压官方固件…', percent=68)
         raw = tmp / 'firmware.img'
-        # 直接流式写文件，避免把 200MB 留在内存
         with raw.open('wb') as out:
             proc = subprocess.Popen(['gzip', '-dc', str(img)], stdout=out,
                                     stderr=subprocess.PIPE)
@@ -371,14 +429,16 @@ def prepare_official_image() -> str:
                 raise RuntimeError('读取 squashfs 分区失败：' + err.strip()[-200:])
             if not (mount_dir / 'etc' / 'openwrt_release').is_file():
                 raise RuntimeError('固件分区内容校验失败')
+            set_progress('prepare_image', '正在打包分身系统…', percent=78)
             tarball = tmp / 'official-rootfs.tar.gz'
             rc, _, err = run(['tar', '-czf', str(tarball), '-C', str(mount_dir), '.'], timeout=600)
             if rc != 0:
                 raise RuntimeError('打包 rootfs 失败：' + err.strip()[-200:])
-            set_progress('prepare_image', '正在导入官方原版镜像（约需 1–2 分钟）')
+            set_progress('prepare_image', '正在导入官方原版镜像（约需 1–2 分钟）', percent=88)
             rc, _, err = run([str(DOCKER), 'import', str(tarball), IMG_OFFICIAL], timeout=900)
             if rc != 0:
                 raise RuntimeError('导入镜像失败：' + err.strip()[-200:])
+            set_progress('prepare_image', '官方原版镜像已就绪', percent=100)
         finally:
             run(['umount', str(mount_dir)], timeout=30)
             if loop:
@@ -396,6 +456,40 @@ def prepare_image(cfg: dict) -> str:
     if cfg['imageMode'] == 'public':
         return pull_public_image()
     return prepare_official_image()
+
+
+def image_details() -> dict:
+    out = {}
+    for key, name in (('official', IMG_OFFICIAL), ('public', IMG_PUBLIC)):
+        rc, text, _ = run([str(DOCKER), 'image', 'inspect',
+                           '--format', '{{.Size}}|{{.Created}}', name], timeout=20)
+        if rc == 0 and '|' in text:
+            size_s, created = text.strip().split('|', 1)
+            try:
+                size_mb = round(int(size_s) / 1048576.0, 1)
+            except ValueError:
+                size_mb = 0
+            out[key] = {'ready': True, 'name': name, 'sizeMB': size_mb,
+                        'created': created[:19]}
+        else:
+            out[key] = {'ready': False, 'name': name, 'sizeMB': 0, 'created': ''}
+    return out
+
+
+def delete_image(image_mode: str, owner: str) -> dict:
+    if image_mode not in ('official', 'public'):
+        raise ValueError('未知的镜像类型')
+    name = IMG_PUBLIC if image_mode == 'public' else IMG_OFFICIAL
+    rc, running_img, _ = run([str(DOCKER), 'inspect', '-f', '{{.Config.Image}}', CT], timeout=15)
+    if rc == 0 and running_img.strip() == name:
+        raise ValueError('分身正在使用此镜像，请先停止或切换镜像来源')
+    if not image_exists(name):
+        return {'ok': True, 'message': '该镜像本来就不在本地，无需删除'}
+    rc, _, err = run([str(DOCKER), 'rmi', name], timeout=180)
+    if rc != 0:
+        raise ValueError('删除镜像失败：' + err.strip()[-200:])
+    audit(owner, '删除镜像', name)
+    return {'ok': True, 'message': '已删除镜像：' + name}
 
 
 def install_bridge(cfg: dict, owner: str):
@@ -474,15 +568,27 @@ def rollback_host(owner: str, action: str = '恢复宿主网络', keep_enabled: 
                     return '\n'.join(sorted(out))
                 return '\n'.join(lines)
 
-            mismatch = []
-            for key, (cmd, pre_name) in checks.items():
-                pre_file = PRE / pre_name
-                if not pre_file.is_file():
-                    continue
-                _, now, _ = run(cmd)
-                if normalize(key, now) != normalize(
-                        key, pre_file.read_text(encoding='utf-8', errors='replace')):
-                    mismatch.append(key)
+            def check_baseline():
+                bad = []
+                for key, (cmd, pre_name) in checks.items():
+                    pre_file = PRE / pre_name
+                    if not pre_file.is_file():
+                        continue
+                    _, now, _ = run(cmd)
+                    if normalize(key, now) != normalize(
+                            key, pre_file.read_text(encoding='utf-8', errors='replace')):
+                        bad.append(key)
+                return bad
+
+            mismatch = check_baseline()
+            if rc != 0 or mismatch:
+                log('baseline diff detected (%s), retrying rollback once' %
+                    (','.join(mismatch) or 'rc=%d' % rc))
+                time.sleep(2)
+                rc, _, _ = run(['/bin/sh', str(BASE / 'rollback.sh')], timeout=120)
+                time.sleep(2)
+                (STATE / 'cooldown').write_text(str(int(time.time())) + '\n', encoding='utf-8')
+                mismatch = check_baseline()
             ok = rc == 0 and not mismatch
             audit(owner, action, '基线比对=%s rc=%d' % ('完全一致' if ok else ','.join(mismatch), rc),
                   '成功' if ok else '存在差异')
@@ -513,9 +619,12 @@ def dhcp_server_detected() -> bool:
     rc, out, _ = run(['ss', '-lun'], timeout=20)
     if rc == 0 and re.search(r':67\s|:547\s', out):
         return True
-    rc, out, _ = run([str(DOCKER), 'exec', CT, 'sh', '-c',
-                      "netstat -lun 2>/dev/null | grep -qE ':67[[:space:]]|:547[[:space:]]'"],
-                     timeout=20)
+    rc, _, _ = run([str(DOCKER), 'inspect', '-f', '{{.State.Running}}', CT], timeout=15)
+    if rc != 0:
+        return False
+    rc, _, _ = run([str(DOCKER), 'exec', CT, 'sh', '-c',
+                    "netstat -lun 2>/dev/null | grep -qE ':67[[:space:]]|:547[[:space:]]'"],
+                   timeout=20)
     return rc == 0
 
 
@@ -575,6 +684,7 @@ def status() -> dict:
             'official': image_exists(IMG_OFFICIAL),
             'public': image_exists(IMG_PUBLIC),
         },
+        'images': image_details(),
     }
 
 

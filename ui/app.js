@@ -8,7 +8,7 @@
 const doc = document;
 const byId = id => doc.getElementById(id);
 const client = window.XiaomiPluginClient;
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 const API_BASE = window.__MICRO_APP_PUBLIC_PATH__ || document.baseURI;
 
 let toastTimer = null, busy = false;
@@ -124,6 +124,9 @@ function icon(name, size) {
     clock: '<circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline>',
     link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>',
     copy: '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>',
+    edit: '<path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
+    trash: '<polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>',
   };
   return '<svg width="' + (size || 15) + '" height="' + (size || 15) +
     '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -229,11 +232,14 @@ function renderOverview() {
   const actions = [
     '<div class="hg-wb-actions">',
     pill(running ? '运行中' : '已停止', running ? 'ok' : 'neutral'),
+    '<button type="button" class="hg-btn hg-btn-glass hg-btn-sm" data-edit-instance title="编辑分身设置">' + icon('edit', 14) + ' 编辑</button>',
+    '</div>',
+  ].join('');
+  const extras = [
     (url && ct.luciReachable)
       ? '<a class="hg-btn hg-btn-glass hg-btn-sm" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">打开管理页面</a>' : '',
     ct.ip ? '<button type="button" class="hg-btn hg-btn-glass hg-btn-sm" data-copy="' + esc(url) + '" title="复制地址">' + icon('copy', 14) + '</button>' : '',
-    '</div>',
-  ].join('');
+  ].filter(Boolean).join(' ');
   byId('shInstanceRows').innerHTML =
     '<div class="hg-plugin-info-row">' +
       '<div class="hg-plugin-head-meta">' +
@@ -241,6 +247,7 @@ function renderOverview() {
         '<div class="hg-plugin-kicker">' +
           '地址：' + linkHtml +
           (ct.mac ? ' · 独立标识：' + esc(ct.mac) : '') +
+          (extras ? ' ' + extras : '') +
           (ct.luciUrl && !ct.luciReachable && running ? '（页面尚未就绪，稍后刷新）' : '') +
         '</div>' +
       '</div>' + actions +
@@ -253,7 +260,48 @@ function renderOverview() {
   }
   const err = byId('error');
   if (!err.hidden && st.busy === false) showError('');
+  renderImages();
   renderAudit();
+}
+
+function renderImages() {
+  const st = statusData;
+  if (!st) return;
+  const infos = st.images || {};
+  const busy = !!st.busy;
+  const prog = st.progress || {};
+  const items = [
+    { key: 'official', title: '官方原版（默认）', desc: '原厂系统，没有预装额外插件' },
+    { key: 'public', title: '公开镜像（快速）', desc: '第三方一键拉取镜像，含预置插件' },
+  ];
+  byId('imageRows').innerHTML = items.map(item => {
+    const info = infos[item.key] || {};
+    const ready = !!info.ready;
+    const status = ready ? pill('已就绪', 'ok') : pill('未下载', 'neutral');
+    const meta = ready
+      ? esc(info.sizeMB ? info.sizeMB + ' MB' : '') +
+        (info.created ? ' · ' + esc(info.created.replace('T', ' ')) : '')
+      : esc(item.desc);
+    const btns = ready
+      ? '<button type="button" class="hg-btn hg-btn-glass hg-btn-sm" data-image-delete="' + item.key + '"' +
+        (busy ? ' disabled' : '') + '>' + icon('trash', 14) + ' 删除</button>'
+      : '<button type="button" class="hg-btn hg-btn-glass hg-btn-sm" data-image-download="' + item.key + '"' +
+        (busy ? ' disabled' : '') + '>' + icon('download', 14) + ' 下载</button>';
+    return infoRow(item.title + ' · ' + meta,
+      '<div class="hg-wb-actions">' + status + btns + '</div>');
+  }).join('');
+
+  const box = byId('imageProgress');
+  const show = busy && prog.task === 'prepare_image';
+  box.hidden = !show;
+  if (show) {
+    const pct = Math.max(0, Math.min(100, Number(prog.percent) || 0));
+    byId('imgProgressLabel').textContent = prog.message || '准备中…';
+    byId('imgProgressText').textContent = pct + '%';
+    byId('imgProgressFill').style.width = pct + '%';
+    byId('imgProgressCaption').textContent =
+      '下载或导入可能耗时数分钟，可离开本页稍后回来查看。';
+  }
 }
 
 function renderAudit() {
@@ -316,7 +364,8 @@ function renderCapabilities() {
 function setBusy(flag) {
   busy = flag;
   ['btnSaveConfig', 'btnPrepare', 'btnInstall', 'btnUninstall',
-   'btnStart', 'btnStop', 'btnRestart', 'btnRollback'].forEach(id => {
+   'btnStart', 'btnStop', 'btnRestart', 'btnRollback',
+   'editSaveOnly', 'editSaveRestart'].forEach(id => {
     const el = byId(id);
     if (el) el.disabled = flag;
   });
@@ -357,6 +406,35 @@ function switchPage(page) {
   if (port) port.scrollTop = 0;
 }
 
+function closeInstanceEditor() {
+  byId('instanceEditor').hidden = true;
+}
+
+function openInstanceEditor() {
+  const cfg = (configData && configData.config) || {};
+  byId('editIpMode').value = cfg.ipMode || 'static';
+  byId('editIp').value = cfg.ip || '10.20.3.11';
+  byId('editGateway').value = cfg.gateway || '10.20.0.1';
+  byId('editDns').value = cfg.dns || '10.20.0.1';
+  byId('editImageMode').value = cfg.imageMode || 'official';
+  byId('editStaticIpWrap').hidden = byId('editIpMode').value !== 'static';
+  byId('editPassword').value = '';
+  byId('instanceEditor').hidden = false;
+}
+
+function collectInstancePayload() {
+  const payload = {
+    ipMode: byId('editIpMode').value,
+    ip: byId('editIp').value.trim(),
+    gateway: byId('editGateway').value.trim(),
+    dns: byId('editDns').value.trim(),
+    imageMode: byId('editImageMode').value,
+  };
+  const pwd = byId('editPassword').value;
+  if (pwd) payload.password = pwd;
+  return payload;
+}
+
 async function refreshAll() {
   try {
     const [st, cfg, aud] = await Promise.all([
@@ -374,7 +452,7 @@ async function refreshAll() {
     }
     if (st.busy !== undefined) {
       if (pollTimer) clearTimer(pollTimer);
-      pollTimer = timer(refreshAll, st.busy ? 2500 : 6000);
+      pollTimer = timer(refreshAll, st.busy ? 2000 : 6000);
     }
   } catch (exc) {
     showError(exc.message || '读取状态失败');
@@ -406,21 +484,37 @@ function bindEvents() {
         }
         notify('已复制分身地址：' + text);
       } catch (_) { notify('复制失败，请长按地址手动复制', true); }
+      return;
+    }
+    if (ev.target.closest('[data-edit-instance]')) { openInstanceEditor(); return; }
+    if (ev.target.closest('[data-instance-close]')) { closeInstanceEditor(); return; }
+    const dl = ev.target.closest('[data-image-download]');
+    if (dl && !dl.disabled) {
+      runAction('prepare_image', { imageMode: dl.getAttribute('data-image-download') },
+                '已开始下载，进度见下方进度条…');
+      return;
+    }
+    const del = ev.target.closest('[data-image-delete]');
+    if (del && !del.disabled) {
+      const mode = del.getAttribute('data-image-delete');
+      const name = mode === 'public' ? '公开镜像' : '官方原版镜像';
+      if (window.confirm('确认删除「' + name + '」？不会删除分身配置和硬盘数据。')) {
+        runAction('delete_image', { imageMode: mode }, '正在删除镜像…');
+      }
     }
   });
 
   byId('refresh').addEventListener('click', () => refreshAll());
+  byId('btnRefreshImages').addEventListener('click', () => refreshAll());
   byId('loadAudit').addEventListener('click', async () => {
     try { const r = await api('audit'); auditData = r.entries || []; renderAudit(); }
     catch (exc) { showError(exc.message); }
   });
-  byId('toggleHelp').addEventListener('click', () => {
-    const box = byId('helpBox');
-    box.hidden = !box.hidden;
-    byId('toggleHelp').textContent = box.hidden ? '展开说明' : '收起说明';
-  });
   byId('cfgIpMode').addEventListener('change', () => {
     byId('staticIpWrap').hidden = byId('cfgIpMode').value !== 'static';
+  });
+  byId('editIpMode').addEventListener('change', () => {
+    byId('editStaticIpWrap').hidden = byId('editIpMode').value !== 'static';
   });
 
   byId('btnSaveConfig').addEventListener('click', () => {
@@ -451,6 +545,33 @@ function bindEvents() {
     runAction('restart', {}, '正在重启分身…'));
   byId('btnRollback').addEventListener('click', () =>
     runAction('rollback', {}, '正在恢复宿主网络…'));
+
+  byId('editSaveOnly').addEventListener('click', async () => {
+    if (busy) return;
+    await runAction('save_config', collectInstancePayload(), '正在保存分身设置…');
+    closeInstanceEditor();
+    byId('editPassword').value = '';
+  });
+  byId('editSaveRestart').addEventListener('click', async () => {
+    if (busy) return;
+    try {
+      showError('');
+      setBusy(true);
+      const payload = collectInstancePayload();
+      await api('save_config', payload);
+      await api('restart');
+      closeInstanceEditor();
+      byId('editPassword').value = '';
+      notify('设置已保存，正在按新配置重启分身…');
+      await refreshAll();
+    } catch (exc) {
+      showError(exc.message || '保存并重启失败');
+      notify(exc.message || '保存并重启失败', true);
+    } finally {
+      setBusy(false);
+      await refreshAll();
+    }
+  });
 }
 
 async function boot() {
