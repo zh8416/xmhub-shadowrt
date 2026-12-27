@@ -21,6 +21,7 @@ def _start(owner):
     with _start_lock:
         if _started:
             return
+        engine.set_owner(owner)
         engine.ensure_dirs()
         engine.audit(owner, '插件启动', '守护=%s' % engine.read_state_file('mode', 'baseline'))
         _started = True
@@ -64,7 +65,8 @@ def _background(fn, *args):
 
 
 def _dispatch(action, owner, data):
-    readonly = {'status', 'get_config', 'capabilities', 'audit', 'images'}
+    readonly = {'status', 'get_config', 'capabilities', 'audit', 'images',
+                'instances', 'cleanup_preview'}
     if action == 'status':
         return engine.status()
     if action == 'get_config':
@@ -77,6 +79,13 @@ def _dispatch(action, owner, data):
         return {'ok': True, 'entries': engine.audit_entries()}
     if action == 'images':
         return {'ok': True, 'images': engine.image_details(), 'progress': engine.get_progress()}
+    if action == 'instances':
+        return {'ok': True, 'instances': engine.scan_instances(),
+                'dataDir': str(engine.instance_dir())}
+    if action == 'cleanup_preview':
+        return {'ok': True, 'containers': engine.related_containers(),
+                'images': engine.related_images(),
+                'dataDir': str(engine.instance_dir())}
 
     if action == 'save_config':
         cfg = engine.validate_config(data)
@@ -84,6 +93,12 @@ def _dispatch(action, owner, data):
         password = data.get('password')
         if password:
             engine.set_root_password(password)
+        folder = engine.instance_dir()
+        src_hash = engine.STATE / 'root_hash'
+        if src_hash.is_file():
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'root_hash').write_bytes(src_hash.read_bytes())
+            (folder / 'root_hash').chmod(0o600)
         engine.audit(owner, '保存安装配置',
                      'IP协议=%s 地址=%s 镜像=%s%s' %
                      (cfg['ipMode'], cfg['ip'], cfg['imageMode'],
@@ -106,6 +121,21 @@ def _dispatch(action, owner, data):
 
     if action == 'delete_image':
         return engine.delete_image(data.get('imageMode'), owner)
+
+    if action == 'backup_image':
+        mode = data.get('imageMode', engine.read_config()['imageMode'])
+        if mode not in ('official', 'public'):
+            raise ValueError('镜像来源无效')
+        if not engine.backup_image_to_disk(mode, owner):
+            raise ValueError('镜像备份失败，请确认镜像已下载且机械盘可写')
+        engine.audit(owner, '备份镜像到机械盘', mode)
+        return {'ok': True, 'message': '镜像已保存到机械盘，恢复出厂后可直接导入。'}
+
+    if action == 'adopt_instance':
+        return engine.adopt_instance(owner, data.get('dataDir', ''))
+
+    if action == 'cleanup':
+        return engine.cleanup_host(owner)
 
     if action in ('install', 'start', 'restart'):
         if engine.get_progress().get('busy'):
@@ -131,7 +161,7 @@ def _dispatch(action, owner, data):
 
 def _prepare_image_task(cfg, owner):
     try:
-        image = engine.prepare_image(cfg)
+        image = engine.prepare_image(cfg, owner)
         engine.audit(owner, '准备镜像', image)
         engine.set_progress('', '镜像已就绪', busy=False)
     except Exception as exc:
@@ -155,7 +185,8 @@ def application(environ, start_response):
         return _respond(start_response, '404 Not Found', {'ok': False, 'error': 'Not found'})
     action = path[5:].strip('/')
     method = environ.get('REQUEST_METHOD', 'GET')
-    readonly = {'status', 'get_config', 'capabilities', 'audit', 'images'}
+    readonly = {'status', 'get_config', 'capabilities', 'audit', 'images',
+                'instances', 'cleanup_preview'}
     if method == 'GET':
         if action not in readonly:
             return _respond(start_response, '405 Method Not Allowed', {'ok': False, 'error': 'Use POST'})

@@ -70,6 +70,7 @@
               <button type="button" class="hg-segmented-btn" data-page="images" role="tab">镜像</button>
               <button type="button" class="hg-segmented-btn" data-page="audit" role="tab">操作记录</button>
               <button type="button" class="hg-segmented-btn" data-page="about" role="tab">说明</button>
+              <button type="button" class="hg-segmented-btn" data-page="uninstall" role="tab">卸载</button>
             </div>
           </div>
 
@@ -106,10 +107,10 @@
                   <button id="btnRollback" class="hg-btn hg-btn-glass hg-btn-sm" type="button">一键恢复宿主网络</button>
                 </div>
               </div>
-              <p class="hg-field-hint">「一键恢复宿主网络」用于分身内部异常、页面无法访问或网络异常时的应急还原：它会停掉分身、清理网络改动并逐项比对安装前快照；不会删除配置、密码或镜像。</p>
+              <p class="hg-field-hint">「一键恢复宿主网络」仅在 APP 页面还能打开时使用：它会停掉分身、清理网络改动，并把 NAS 的网络逐项还原到安装前状态；配置、密码与硬盘数据会保留。它不修复分身内部的系统或插件问题；若 NAS 已断网、页面打不开，请断电重启 NAS（开机后会自动还原），或通过 SSH 执行离线恢复脚本 <code>/data/backup/plugins/shadowrt/rollback.sh</code>。</p>
             </section>
 
-            <footer class="hg-plugin-kicker" id="pluginVersion">插件版本 1.0.3 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="pluginVersion">插件版本 1.0.4 · ShadoWRT 旁路由</footer>
           </section>
 
           <section id="page-install" class="hg-workbench-stack page" role="tabpanel" hidden>
@@ -180,7 +181,7 @@
               <p class="hg-field-hint">安装时 NAS 的网络会短暂切换（约 1–3 秒），守护会全程看护；卸载会逐项比对安装前的网络快照，完全一致才算还原成功。详细说明与名词解释请见「说明」页。</p>
             </section>
 
-            <footer class="hg-plugin-kicker" id="installVersion">插件版本 1.0.3 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="installVersion">插件版本 1.0.4 · ShadoWRT 旁路由</footer>
           </section>
 
           <section id="page-images" class="hg-workbench-stack page" role="tabpanel" hidden>
@@ -201,7 +202,7 @@
               <p class="hg-field-hint">删除镜像不会删除分身配置或硬盘数据；分身正在运行时无法删除它所使用的镜像。</p>
             </section>
 
-            <footer class="hg-plugin-kicker" id="imagesVersion">插件版本 1.0.3 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="imagesVersion">插件版本 1.0.4 · ShadoWRT 旁路由</footer>
           </section>
 
           <section id="page-audit" class="hg-workbench-stack page" role="tabpanel" hidden>
@@ -216,7 +217,7 @@
               <div id="auditRows" class="hg-plugin-info-list"></div>
             </section>
 
-            <footer class="hg-plugin-kicker" id="auditVersion">插件版本 1.0.3 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="auditVersion">插件版本 1.0.4 · ShadoWRT 旁路由</footer>
           </section>
 
           <section id="page-about" class="hg-workbench-stack page" role="tabpanel" hidden>
@@ -243,7 +244,7 @@
                 <p>家里的地址分配只由主路由统一负责。「IP 协议」只是决定<strong>分身自己</strong>从主路由拿地址的方式，<strong>不会改动 NAS 或主路由的地址分配</strong>。请不要进入分身后台打开「DHCP 服务器 / DHCP 下发」：一旦分身也开始分配地址，其他设备可能拿不到 IP 或连不上网。插件已默认关闭该开关并持续看护，若检测到分身开始下发地址，会自动停止并还原到安装前的网络状态。</p>
 
                 <h3 class="hg-dm-panel-title" style="font-size:14px">不想用了 / 出问题怎么办</h3>
-                <p>点「停止」或「卸载分身」即可把 NAS 网络完全还原到安装前的样子，不会动硬盘数据。如果分身内部异常、页面打不开或网络异常，可在「概览」点「一键恢复宿主网络」；即使页面进不去，断电重启 NAS 也会自动收敛回原厂单口网络，不需要恢复出厂设置。</p>
+                <p>点「停止」或「卸载分身」即可把 NAS 网络完全还原到安装前的样子，不会动硬盘数据。如果分身异常或 NAS 联网异常，只要 APP 页面还能打开，可在「概览」点「一键恢复宿主网络」；如果页面已经打不开，请断电重启 NAS，开机自愈会自动还原回原厂单口网络，不需要恢复出厂设置，也不会影响硬盘数据；也可通过 SSH 执行 <code>/data/backup/plugins/shadowrt/rollback.sh</code> 离线恢复。</p>
 
                 <h3 class="hg-dm-panel-title" style="font-size:14px">常见名词</h3>
                 <ul>
@@ -257,7 +258,36 @@
               </div>
             </section>
 
-            <footer class="hg-plugin-kicker" id="aboutVersion">插件版本 1.0.3 · ShadoWRT 旁路由</footer>
+            <footer class="hg-plugin-kicker" id="aboutVersion">插件版本 1.0.4 · ShadoWRT 旁路由</footer>
+          </section>
+
+          <section id="page-uninstall" class="hg-workbench-stack page" role="tabpanel" hidden>
+            <section class="hg-dm-panel">
+              <div class="hg-dm-panel-head">
+                <div class="hg-dm-panel-title-wrap">
+                  <span class="hg-dm-section-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg></span>
+                  <div><h2 class="hg-dm-panel-title">卸载向导</h2><p class="hg-plugin-kicker">先一键清理，再到插件市场卸载插件</p></div>
+                </div>
+                <span id="uninstallPill" class="hg-dm-status-pill hg-pill-neutral">待清理</span>
+              </div>
+              <p>点击「一键清理」会按顺序完成以下还原：</p>
+              <ul>
+                <li>把 NAS 宿主网络还原到安装前的状态，并逐项比对安装前快照；</li>
+                <li>只按镜像识别并删除所有使用 ShadoWRT 镜像的容器（含同一镜像的其他标签，即使你改过容器名称），不按容器名称或挂载目录判断；</li>
+                <li>删除所有 ShadoWRT 相关镜像及其别名标签，并按固定文件名删除机械盘上的镜像离线备份包（<code>istoreos-official-arm64.tar</code>、<code>istoreos-public-arm64.tar</code>）；</li>
+                <li>清理本插件在系统的运行状态与宿主网络兜底单元。</li>
+              </ul>
+              <p class="hg-modal-info-box">机械硬盘上的分身数据目录会<strong>保留</strong>，不删除你的分身配置、安装过的插件、登录密码以及自行挂载的其他目录；以后重装本插件还能接管并直接启动。若确认不再需要，可手动删除下方显示的数据目录。</p>
+              <div id="cleanupPreview" class="hg-plugin-info-list"><p class="hg-field-hint">正在识别相关容器与镜像…</p></div>
+              <div class="hg-wb-toolbar">
+                <span class="hg-field-hint">清理完成后，请到插件市场卸载本插件，选择「仅卸载程序（保留全部配置与状态）」。</span>
+                <div class="hg-wb-actions">
+                  <button id="btnCleanup" class="hg-btn hg-btn-primary" type="button">一键清理</button>
+                </div>
+              </div>
+            </section>
+
+            <footer class="hg-plugin-kicker" id="uninstallVersion">插件版本 1.0.4 · ShadoWRT 旁路由</footer>
           </section>
         </main>
       </div>
@@ -319,6 +349,6 @@
       </div>
     </div>
   </div>
-  <script src="app.js?v=1.0.3" defer></script>
+  <script src="app.js?v=1.0.4" defer></script>
 </body>
 </html>

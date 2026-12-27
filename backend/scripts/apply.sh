@@ -23,11 +23,15 @@ CT_IP=10.20.3.11
 CT_MAC=02:5a:73:68:61:01
 IP_MODE=static
 IMG=istoreos-official:arm64
+DATA_DIR="$BASE/instances/$CT"
 
 mkdir -p "$STATE" "$BASE/logs"
 [ -f "$PRE/baseline.txt" ] && . "$PRE/baseline.txt"
 [ -f "$STATE/config.env" ] && . "$STATE/config.env"
 [ -n "${1:-}" ] && IP_MODE="$1"
+mkdir -p "$DATA_DIR/etc-config" "$DATA_DIR/root" "$DATA_DIR/dropbear"
+HISTORICAL=0
+[ -f "$DATA_DIR/etc-config/network" ] && HISTORICAL=1
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
 fail() {
@@ -35,6 +39,7 @@ fail() {
   /bin/sh "$BASE/rollback.sh" >> "$LOG" 2>&1
   date +%s > "$STATE/cooldown"
   rm -f "$STATE/applying"
+  echo 0 > "$STATE/enabled"
   echo baseline > "$STATE/mode"
   echo 0 > "$STATE/fail_count"
   systemctl start shadowrt-guard.service >/dev/null 2>&1
@@ -52,7 +57,7 @@ log "=== APPLY START mode=$IP_MODE ==="
 systemctl stop shadowrt-guard.service >/dev/null 2>&1
 echo 0 > "$STATE/fail_count"
 touch "$STATE/applying"
-nohup sh -c "sleep 90; if [ -f '$STATE/applying' ]; then echo \"\$(date '+%F %T') WATCHDOG: no success flag, rollback\" >> '$LOG'; sh '$BASE/rollback.sh' >> '$LOG' 2>&1; rm -f '$STATE/applying'; echo baseline > '$STATE/mode'; systemctl start shadowrt-guard.service >/dev/null 2>&1; fi" >/dev/null 2>&1 &
+nohup sh -c "sleep 90; if [ -f '$STATE/applying' ]; then echo \"\$(date '+%F %T') WATCHDOG: no success flag, rollback\" >> '$LOG'; sh '$BASE/rollback.sh' >> '$LOG' 2>&1; rm -f '$STATE/applying'; echo 0 > '$STATE/enabled'; echo baseline > '$STATE/mode'; systemctl start shadowrt-guard.service >/dev/null 2>&1; fi" >/dev/null 2>&1 &
 log "watchdog armed (90s)"
 
 # 2) Create private docker bridge (172.30.0.0/24 -> br-shadow)
@@ -88,11 +93,20 @@ ping -c 1 -W 2 "$GW" >/dev/null 2>&1 || fail "gateway unreachable after migratio
 ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 || fail "public net unreachable after migration"
 log "host connectivity OK after migration"
 
-# 4) Start container
+# 4) Start container with persistent data directory on the mechanical disk.
+# Back up historical UCI config into /root before uci-defaults can rewrite bind-mounted /etc/config.
+rm -rf "$DATA_DIR/root/history-config"
+if [ "$HISTORICAL" = "1" ]; then
+  mkdir -p "$DATA_DIR/root/history-config"
+  cp -a "$DATA_DIR/etc-config/." "$DATA_DIR/root/history-config/" 2>/dev/null || true
+fi
 "$DOCKER" rm -f "$CT" >/dev/null 2>&1
 "$DOCKER" run -d --name "$CT" --hostname "$CT" \
   --network "$NET" --ip 172.30.0.2 --mac-address "$CT_MAC" \
   --privileged --restart unless-stopped \
+  -v "$DATA_DIR/etc-config:/etc/config:rw" \
+  -v "$DATA_DIR/root:/root:rw" \
+  -v "$DATA_DIR/dropbear:/etc/dropbear:rw" \
   "$IMG" /sbin/init >> "$LOG" 2>&1 || fail "docker run"
 i=0
 while [ "$i" -lt 40 ]; do
@@ -115,6 +129,24 @@ HASH='$ROOT_HASH'
 IP_MODE='$IP_MODE'
 CT_IP='$CT_IP'
 GW='$GW'
+HISTORICAL='$HISTORICAL'
+
+# Wait for procd/ubus before calling /etc/init.d/network restart
+i=0
+while [ "\$i" -lt 20 ]; do
+  ubus call system board >/dev/null 2>&1 && break
+  i=\$((i + 1))
+  sleep 1
+done
+# Restore historical user config files (network/dhcp are managed by this plugin)
+if [ "\$HISTORICAL" = "1" ] && [ -d /root/history-config ]; then
+  for f in /root/history-config/*; do
+    [ -f "\$f" ] || continue
+    b=\$(basename "\$f")
+    case "\$b" in network|dhcp) continue ;; esac
+    cp -f "\$f" "/etc/config/\$b" 2>/dev/null || true
+  done
+fi
 
 uci -q get network.lan.device >/dev/null 2>&1 || uci set network.lan='interface'
 uci set network.lan.device='eth0'
@@ -136,9 +168,10 @@ else
 fi
 uci commit network
 ip link set eth0 up
-/etc/init.d/network restart
-sleep 8
+sh /root/container-init-ip.sh
+sleep 2
 
+if [ "\$HISTORICAL" != "1" ]; then
 cat > /etc/config/system <<'SYSCFG'
 config system
 	option hostname 'shadowrt1'
@@ -150,6 +183,7 @@ config timeserver 'ntp'
 	list server 'ntp.aliyun.com'
 	list server 'ntp.tencent.com'
 SYSCFG
+fi
 
 # Hard guard: never serve DHCP / RA inside the container
 uci -q batch <<'UDHCP'
@@ -173,11 +207,29 @@ chmod 600 /etc/shadow
 /etc/init.d/uhttpd enable >/dev/null 2>&1 || true
 /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
 grep -q '/etc/init.d/rpcd start' /etc/rc.local || sed -i '/^exit 0/i /etc/init.d/rpcd start >/dev/null 2>&1' /etc/rc.local
+grep -q 'container-init-ip.sh' /etc/rc.local || sed -i '/^exit 0/i sh /root/container-init-ip.sh >/dev/null 2>&1' /etc/rc.local
 echo '=== CONTAINER IP ==='
 ip -4 addr show dev eth0 | grep 'inet ' || true
 ip route show | head -5
 INTEOF
 chmod 644 "$BASE/container-init.sh"
+# Direct IP setup script (bind-mounted in /root): avoids /etc/init.d/network restart
+# failing on the fuse.cfs-backed /etc/config, and runs again on every container start.
+cat > "$DATA_DIR/root/container-init-ip.sh" <<IPEOF
+#!/bin/sh
+IP_MODE='$IP_MODE'
+CT_IP='$CT_IP'
+GW='$GW'
+ip link set eth0 up >/dev/null 2>&1
+ip -4 addr flush dev eth0 >/dev/null 2>&1
+if [ "\$IP_MODE" = "static" ]; then
+  ip addr add "\$CT_IP/22" dev eth0 >/dev/null 2>&1
+  ip route replace default via "\$GW" dev eth0 >/dev/null 2>&1
+else
+  udhcpc -i eth0 -n -q -t 6 >/dev/null 2>&1 || true
+fi
+IPEOF
+chmod 755 "$DATA_DIR/root/container-init-ip.sh"
 "$DOCKER" cp "$BASE/container-init.sh" "$CT:/root/container-init.sh" >> "$LOG" 2>&1 || fail "docker cp init"
 "$DOCKER" exec "$CT" sh /root/container-init.sh >> "$LOG" 2>&1 || fail "container init"
 
@@ -200,10 +252,19 @@ fi
 if "$DOCKER" exec "$CT" sh -c "netstat -lun 2>/dev/null | grep -qE ':67 |:547 '" 2>/dev/null; then
   fail "DHCP server detected inside container"
 fi
-"$DOCKER" exec "$CT" ping -c 1 -W 2 "$GW" >/dev/null 2>&1 || fail "container -> gateway"
-"$DOCKER" exec "$CT" ping -c 1 -W 2 "$HOST_SRC" >/dev/null 2>&1 || fail "container -> host"
+ping_ok() {
+  k=0
+  while [ "$k" -lt 3 ]; do
+    "$@" >/dev/null 2>&1 && return 0
+    k=$((k + 1))
+    sleep 1
+  done
+  return 1
+}
+ping_ok "$DOCKER" exec "$CT" ping -c 1 -W 2 "$GW" || fail "container -> gateway"
+ping_ok "$DOCKER" exec "$CT" ping -c 1 -W 2 "$HOST_SRC" || fail "container -> host"
 if [ "$IP_MODE" = "static" ]; then
-  ping -c 1 -W 2 "$CT_IP" >/dev/null 2>&1 || fail "host -> container static IP"
+  ping_ok ping -c 1 -W 2 "$CT_IP" || fail "host -> container static IP"
 fi
 ping -c 1 -W 2 "$GW" >/dev/null 2>&1 || fail "host gateway final"
 ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 || fail "host public final"

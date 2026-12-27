@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.0.3'
+VERSION = '1.0.4'
 BASE = Path('/data/backup/plugins/shadowrt')
 STATE = BASE / 'state'
 PRE = BASE / 'pre'
@@ -27,6 +27,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent / 'scripts'
 CONFIG_DIR = Path(__file__).resolve().parent / 'config'
 SYSTEMD_DIR = Path('/etc/systemd/system')
 DROPIN_DIR = SYSTEMD_DIR / 'minas.boot_check.service.d'
+DATA_ROOT = Path('/nas/pool0')
 
 USER_RE = re.compile(r'^u\d+$')
 NIC = 'enu1u3'
@@ -75,6 +76,99 @@ DEFAULTS = {
 
 _lock = threading.RLock()
 _progress = {'busy': False, 'task': '', 'message': '', 'percent': 0, 'startedAt': 0}
+_ACTIVE_OWNER = os.environ.get('NAS_USER_ID') or ''
+
+
+def set_owner(owner: str):
+    global _ACTIVE_OWNER
+    if USER_RE.fullmatch(owner or ''):
+        _ACTIVE_OWNER = owner
+
+
+def data_root(owner: str = '') -> Path | None:
+    """机主机械硬盘上的 ShadoWRT 数据根目录；恢复出厂不清除。"""
+    who = owner or _ACTIVE_OWNER
+    if not USER_RE.fullmatch(who):
+        return None
+    return DATA_ROOT / who / 'plugin' / 'shadowrt'
+
+
+def instance_dir(owner: str = '') -> Path:
+    """当前实例的持久化目录（同时作为 instance.json 所在目录）。"""
+    root = data_root(owner)
+    if root is not None:
+        return root / CT
+    return BASE / 'instances' / CT
+
+
+def image_backup_dir(owner: str = '') -> Path:
+    root = data_root(owner)
+    if root is not None:
+        return root / 'images'
+    return BASE / 'images'
+
+
+def image_backup_path(image_mode: str, owner: str = '') -> Path:
+    name = IMG_PUBLIC if image_mode == 'public' else IMG_OFFICIAL
+    return image_backup_dir(owner) / (name.replace('/', '_').replace(':', '-') + '.tar')
+
+
+def _read_config_env() -> dict:
+    out = {}
+    try:
+        for line in (STATE / 'config.env').read_text(encoding='utf-8').splitlines():
+            if '=' in line:
+                k, v = line.split('=', 1)
+                out[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+def scan_instances() -> list:
+    """扫描机械硬盘上历史容器数据文件夹，纳入插件实例管理。"""
+    out = []
+    if not DATA_ROOT.is_dir():
+        return out
+    current = _read_config_env().get('DATA_DIR', '')
+    for user_dir in sorted(DATA_ROOT.glob('u*')):
+        if not user_dir.is_dir() or not USER_RE.fullmatch(user_dir.name):
+            continue
+        base = user_dir / 'plugin' / 'shadowrt'
+        if not base.is_dir():
+            continue
+        for folder in sorted(base.iterdir()):
+            if not folder.is_dir():
+                continue
+            manifest = folder / 'instance.json'
+            if not manifest.is_file():
+                continue
+            try:
+                data = json.loads(manifest.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict) or data.get('name') != CT:
+                continue
+            cfg = data.get('config') if isinstance(data.get('config'), dict) else {}
+            has_backup = False
+            for mode in ('official', 'public'):
+                if image_backup_path(mode, user_dir.name).is_file():
+                    has_backup = True
+                    break
+            out.append({
+                'id': CT,
+                'owner': user_dir.name,
+                'dataDir': str(folder),
+                'ip': cfg.get('ip', data.get('ip', '')),
+                'ipMode': cfg.get('ipMode', data.get('ipMode', 'static')),
+                'imageMode': cfg.get('imageMode', data.get('imageMode', 'official')),
+                'updatedAt': data.get('updatedAt', ''),
+                'hasConfig': (folder / 'etc-config' / 'network').is_file(),
+                'hasRootHash': (folder / 'root_hash').is_file(),
+                'hasImageBackup': has_backup,
+                'current': str(folder) == current,
+            })
+    return out
 
 
 def log(message: str):
@@ -224,9 +318,75 @@ def sync_scripts():
     take_baseline()
 
 
+def write_config_env(cfg: dict, image: str, owner: str = ''):
+    ip_mode = cfg['ipMode']
+    STATE.mkdir(parents=True, exist_ok=True)
+    lines = [
+        'IP_MODE=%s' % ip_mode,
+        'CT_IP=%s' % cfg['ip'],
+        'GW=%s' % cfg['gateway'],
+        'IMG=%s' % image,
+        'DATA_DIR=%s' % instance_dir(owner),
+    ]
+    (STATE / 'config.env').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def write_instance_manifest(cfg: dict, image: str, owner: str = ''):
+    """把实例清单、配置与密码哈希同步写入机械盘，供恢复出厂后接管。"""
+    folder = instance_dir(owner)
+    (folder / 'etc-config').mkdir(parents=True, exist_ok=True)
+    (folder / 'root').mkdir(parents=True, exist_ok=True)
+    (folder / 'dropbear').mkdir(parents=True, exist_ok=True)
+    image_backup_dir(owner).mkdir(parents=True, exist_ok=True)
+    src_hash = STATE / 'root_hash'
+    if src_hash.is_file():
+        (folder / 'root_hash').write_bytes(src_hash.read_bytes())
+        (folder / 'root_hash').chmod(0o600)
+    manifest = {
+        'name': CT,
+        'dataDir': str(folder),
+        'owner': owner or _ACTIVE_OWNER,
+        'image': image,
+        'config': cfg,
+        'updatedAt': time.strftime('%F %T'),
+        'version': VERSION,
+    }
+    (folder / 'instance.json').write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+
+
+def restore_instance_state(owner: str = '') -> bool:
+    """当 /data 状态被清空时，从机械盘历史实例自动恢复配置与密码。"""
+    if (STATE / 'config.json').is_file():
+        return False
+    folder = instance_dir(owner)
+    manifest = folder / 'instance.json'
+    if not manifest.is_file():
+        return False
+    try:
+        data = json.loads(manifest.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    raw = data.get('config') if isinstance(data.get('config'), dict) else {}
+    cfg = {**DEFAULTS, **{k: v for k, v in raw.items() if k in DEFAULTS}}
+    write_config(cfg)
+    src_hash = folder / 'root_hash'
+    if src_hash.is_file():
+        STATE.mkdir(parents=True, exist_ok=True)
+        (STATE / 'root_hash').write_bytes(src_hash.read_bytes())
+        (STATE / 'root_hash').chmod(0o600)
+    write_config_env(cfg, data.get('image', ''), owner)
+    log('restored instance config from disk: %s' % folder)
+    return True
+
+
 def ensure_dirs():
     with _lock:
         sync_scripts()
+        restore_instance_state()
+        instance_dir().mkdir(parents=True, exist_ok=True)
         # A killed WSGI worker may leave a stale busy flag in progress.json.
         try:
             p = json.loads((STATE / 'progress.json').read_text(encoding='utf-8'))
@@ -303,18 +463,6 @@ def set_root_password(password: str):
     target = STATE / 'root_hash'
     target.write_text(out.strip() + '\n', encoding='utf-8')
     target.chmod(0o600)
-
-
-def write_config_env(cfg: dict, image: str):
-    ip_mode = cfg['ipMode']
-    STATE.mkdir(parents=True, exist_ok=True)
-    lines = [
-        'IP_MODE=%s' % ip_mode,
-        'CT_IP=%s' % cfg['ip'],
-        'GW=%s' % cfg['gateway'],
-        'IMG=%s' % image,
-    ]
-    (STATE / 'config.env').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
 def image_exists(name: str) -> bool:
@@ -460,10 +608,60 @@ def prepare_official_image() -> str:
     return IMG_OFFICIAL
 
 
-def prepare_image(cfg: dict) -> str:
-    if cfg['imageMode'] == 'public':
-        return pull_public_image()
-    return prepare_official_image()
+def load_image_backup(image_mode: str, owner: str = '') -> bool:
+    """从机械盘离线包恢复镜像，恢复出厂后无需重新联网下载。"""
+    name = IMG_PUBLIC if image_mode == 'public' else IMG_OFFICIAL
+    tar = image_backup_path(image_mode, owner)
+    if not tar.is_file() or tar.stat().st_size < 50 * 1024 * 1024:
+        return False
+    set_progress('prepare_image', '正在从机械盘备份恢复镜像…', percent=5)
+    rc, _, err = run([str(DOCKER), 'load', '-i', str(tar)], timeout=900)
+    if rc != 0:
+        log('image backup load failed: %s' % err.strip()[-200:])
+        return False
+    if image_exists(name):
+        set_progress('prepare_image', '镜像已从机械盘备份恢复', percent=100)
+        return True
+    return False
+
+
+def backup_image_to_disk(image_mode: str, owner: str = '') -> bool:
+    """把本地镜像导出一份到机械盘，供恢复出厂后直接导入。"""
+    name = IMG_PUBLIC if image_mode == 'public' else IMG_OFFICIAL
+    if not image_exists(name):
+        return False
+    dest = image_backup_path(image_mode, owner)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix('.tar.tmp')
+    try:
+        rc, _, err = run([str(DOCKER), 'save', '-o', str(tmp), name], timeout=900)
+        if rc != 0 or not tmp.is_file() or tmp.stat().st_size < 50 * 1024 * 1024:
+            log('image backup save failed: %s' % err.strip()[-200:])
+            return False
+        tmp.replace(dest)
+        log('image backup saved: %s (%d MB)' % (dest, dest.stat().st_size // 1048576))
+        return True
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def backup_image_async(image_mode: str, owner: str = ''):
+    def _job():
+        try:
+            backup_image_to_disk(image_mode, owner)
+        except Exception as exc:
+            log('image backup task failed: %s' % exc)
+    threading.Thread(target=_job, daemon=True, name='shadowrt-image-backup').start()
+
+
+def prepare_image(cfg: dict, owner: str = '') -> str:
+    mode = cfg['imageMode']
+    name = IMG_PUBLIC if mode == 'public' else IMG_OFFICIAL
+    if image_exists(name):
+        return name
+    if load_image_backup(mode, owner):
+        return name
+    return pull_public_image() if mode == 'public' else prepare_official_image()
 
 
 def image_details() -> dict:
@@ -477,10 +675,15 @@ def image_details() -> dict:
                 size_mb = round(int(size_s) / 1048576.0, 1)
             except ValueError:
                 size_mb = 0
+            backup = image_backup_path(key)
+            backup_mb = round(backup.stat().st_size / 1048576.0, 1) if backup.is_file() else 0
             out[key] = {'ready': True, 'name': name, 'sizeMB': size_mb,
-                        'created': created[:19]}
+                        'created': created[:19], 'backupMB': backup_mb}
         else:
-            out[key] = {'ready': False, 'name': name, 'sizeMB': 0, 'created': ''}
+            backup = image_backup_path(key)
+            backup_mb = round(backup.stat().st_size / 1048576.0, 1) if backup.is_file() else 0
+            out[key] = {'ready': False, 'name': name, 'sizeMB': 0, 'created': '',
+                        'backupMB': backup_mb}
     return out
 
 
@@ -505,10 +708,12 @@ def install_bridge(cfg: dict, owner: str):
     with _lock:
         try:
             set_progress('install', '正在准备分身镜像…')
-            image = prepare_image(cfg)
-            write_config_env(cfg, image)
+            set_owner(owner)
+            image = prepare_image(cfg, owner)
+            write_config_env(cfg, image, owner)
             if not (STATE / 'root_hash').is_file():
                 raise ValueError('尚未设置分身后台密码，请先在「安装」页填写并保存')
+            write_instance_manifest(cfg, image, owner)
             (STATE / 'enabled').write_text('1\n', encoding='utf-8')
             (STATE / 'cooldown').unlink(missing_ok=True)
             set_progress('install', '正在应用桥接并启动分身（约需 30–60 秒）…')
@@ -520,7 +725,13 @@ def install_bridge(cfg: dict, owner: str):
             audit(owner, '安装分身',
                   '模式=%s 镜像=%s 地址=%s' % (cfg['ipMode'], image, cfg['ip']))
             set_progress('', '安装完成', busy=False)
+            if not image_backup_path(cfg['imageMode'], owner).is_file():
+                backup_image_async(cfg['imageMode'], owner)
         except Exception as exc:
+            # 失败后必须关闭启用标记，否则 minas.boot_check 触发的 boot.sh 会反复重试桥接，
+            # 造成宿主周期性断网。
+            (STATE / 'enabled').write_text('0\n', encoding='utf-8')
+            (STATE / 'mode').write_text('baseline\n', encoding='utf-8')
             log('install failed: %s' % exc)
             audit(owner, '安装分身', str(exc)[:300], '失败')
             set_progress('', str(exc)[:200], busy=False)
@@ -644,6 +855,158 @@ def luci_reachable(ip_text: str) -> bool:
     return rc == 0
 
 
+def adopt_instance(owner: str, data_dir: str) -> dict:
+    """接管机械硬盘上的历史分身数据文件夹，恢复其配置与后台密码。"""
+    folder = Path(data_dir or '').resolve()
+    root = data_root(owner)
+    if root is None or folder.parent != root.resolve() or not USER_RE.fullmatch(folder.name):
+        raise ValueError('数据文件夹不在当前机主的 ShadoWRT 数据根目录内')
+    manifest = folder / 'instance.json'
+    if not manifest.is_file():
+        raise ValueError('该文件夹不是有效的 ShadoWRT 实例数据目录')
+    try:
+        data = json.loads(manifest.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        raise ValueError('实例清单读取失败')
+    if not isinstance(data, dict) or data.get('name') != CT:
+        raise ValueError('实例清单内容不匹配')
+    raw = data.get('config') if isinstance(data.get('config'), dict) else {}
+    cfg = validate_config(raw if raw else DEFAULTS)
+    write_config(cfg)
+    src_hash = folder / 'root_hash'
+    if src_hash.is_file():
+        STATE.mkdir(parents=True, exist_ok=True)
+        (STATE / 'root_hash').write_bytes(src_hash.read_bytes())
+        (STATE / 'root_hash').chmod(0o600)
+    image = data.get('image', IMG_OFFICIAL if cfg['imageMode'] == 'official' else IMG_PUBLIC)
+    write_config_env(cfg, image, owner)
+    (STATE / 'mode').write_text('baseline\n', encoding='utf-8')
+    (STATE / 'enabled').write_text('0\n', encoding='utf-8')
+    audit(owner, '接管历史实例', str(folder))
+    log('adopted historical instance: %s' % folder)
+    return {'ok': True, 'dataDir': str(folder), 'config': cfg,
+            'passwordSet': (STATE / 'root_hash').is_file(),
+            'message': '已接管历史分身数据，点「安装并启动」即可按原配置启动。'}
+
+
+def _shadowrt_image_ids() -> set:
+    ids = set()
+    for name in (IMG_OFFICIAL, IMG_PUBLIC):
+        rc, out, _ = run([str(DOCKER), 'image', 'inspect', '--format', '{{.Id}}', name], timeout=15)
+        if rc == 0 and out.strip():
+            ids.add(out.strip())
+    return ids
+
+
+def related_containers() -> list:
+    """仅按镜像识别 ShadoWRT 相关容器：同 Image ID 或镜像名，不看容器名与挂载目录。"""
+    rc, text, _ = run([str(DOCKER), 'ps', '-a', '--format', '{{.ID}}|{{.Image}}|{{.Names}}'], timeout=30)
+    if rc != 0:
+        return []
+    target_ids = _shadowrt_image_ids()
+    target_names = {IMG_OFFICIAL, IMG_PUBLIC}
+    out = []
+    for line in text.splitlines():
+        parts = line.split('|', 2)
+        if len(parts) < 3:
+            continue
+        cid, img, cname = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        reason = ''
+        rc2, iid, _ = run([str(DOCKER), 'inspect', '--format', '{{.Image}}', cid], timeout=15)
+        if rc2 == 0 and iid.strip() in target_ids:
+            reason = '使用 ShadoWRT 镜像（同镜像 ID）'
+        elif img in target_names or img.split(':')[0].endswith('/openwrt-istoreos'):
+            reason = '使用 ShadoWRT 镜像'
+        if reason:
+            out.append({'id': cid[:12], 'image': img, 'name': cname, 'reason': reason})
+    return out
+
+
+def related_images() -> list:
+    """列出与 ShadoWRT 镜像同 ID 的所有本地 tag（含加速器等别名）。"""
+    target_ids = _shadowrt_image_ids()
+    if not target_ids:
+        return []
+    rc, text, _ = run([str(DOCKER), 'images', '--format', '{{.Repository}}:{{.Tag}}|{{.ID}}'], timeout=30)
+    if rc != 0:
+        return []
+    out = []
+    for line in text.splitlines():
+        parts = line.split('|', 1)
+        if len(parts) < 2:
+            continue
+        ref, iid = parts[0].strip(), parts[1].strip()
+        if iid in target_ids or ref in (IMG_OFFICIAL, IMG_PUBLIC):
+            out.append(ref)
+    return sorted(set(out))
+
+
+def cleanup_host(owner: str) -> dict:
+    """一键清理：还原宿主网络，按镜像智能识别并删除相关容器与镜像，清理宿主状态与兜底单元；保留机械盘数据。"""
+    with _lock:
+        set_progress('cleanup', '正在还原宿主网络并清理…')
+        ok = rollback_host(owner, '一键清理：还原宿主网络', keep_enabled=False)
+        # 守护随后会被移除，必须先确认基线默认路由已稳定，避免清理后无人补路由
+        vals = baseline_values()
+        for _ in range(15):
+            _, routes, _ = run(['ip', 'route', 'show'], timeout=10)
+            if any(line.startswith('default via %s dev ' % vals['GW'])
+                   for line in routes.splitlines()):
+                break
+            run(['ip', 'route', 'replace', 'default', 'via', vals['GW'],
+                 'dev', vals['NIC'], 'src', vals['HOST_SRC'], 'metric', vals['METRIC']],
+                timeout=10)
+            time.sleep(1)
+        steps = ['宿主网络已还原' if ok else '宿主网络已执行还原，但基线比对存在差异']
+        containers = related_containers()
+        cids = [c['id'] for c in containers]
+        if cids:
+            rc, _, _ = run([str(DOCKER), 'rm', '-f'] + cids, timeout=120)
+            if rc != 0:
+                for cid in cids:
+                    run([str(DOCKER), 'rm', '-f', cid], timeout=60)
+            steps.append('已删除 %d 个相关容器：%s' % (len(cids), ', '.join(c['name'] for c in containers)))
+        else:
+            steps.append('无相关容器需要删除')
+        images = related_images()
+        done = []
+        for ref in images:
+            rc, _, _ = run([str(DOCKER), 'rmi', ref], timeout=180)
+            if rc == 0:
+                done.append(ref)
+        steps.append('已删除镜像：' + (', '.join(done) if done else '无相关镜像'))
+        backups = []
+        for mode in ('official', 'public'):
+            backup = image_backup_path(mode, owner)
+            try:
+                if backup.is_file():
+                    backup.unlink()
+                    backups.append(backup.name)
+            except OSError:
+                pass
+        steps.append('已删除镜像离线备份包：' + (', '.join(backups) if backups else '无'))
+        audit(owner, '一键清理',
+              '容器=%s 镜像=%s 备份包=%s；插件状态与兜底单元已清理；机械盘数据保留' %
+              (', '.join(c['name'] for c in containers), ', '.join(done), ', '.join(backups)))
+        run(['systemctl', 'stop', 'shadowrt-guard.service', 'shadowrt-boot.service'], timeout=30)
+        run(['systemctl', 'disable', 'shadowrt-guard.service', 'shadowrt-boot.service'], timeout=30)
+        for path in (SYSTEMD_DIR / 'shadowrt-guard.service',
+                     SYSTEMD_DIR / 'shadowrt-boot.service',
+                     DROPIN_DIR / '90-shadowrt-guard.conf'):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        run(['systemctl', 'daemon-reload'])
+        shutil.rmtree(BASE, ignore_errors=True)
+        steps.append('插件状态与宿主网络兜底单元已清理')
+        _progress.update({'busy': False, 'task': '', 'message': '；'.join(steps),
+                          'percent': 0, 'startedAt': 0})
+        return {'ok': True, 'steps': steps,
+                'message': '清理完成：' + '；'.join(steps) +
+                           '。现在可到插件市场卸载本插件，选择「仅卸载程序（保留全部配置与状态）」。'}
+
+
 def status() -> dict:
     vals = baseline_values()
     mode = read_state_file('mode', 'baseline')
@@ -693,6 +1056,8 @@ def status() -> dict:
             'public': image_exists(IMG_PUBLIC),
         },
         'images': image_details(),
+        'dataDir': str(instance_dir()),
+        'instances': scan_instances(),
     }
 
 
@@ -712,6 +1077,8 @@ def capabilities() -> dict:
         'defaults': DEFAULTS,
         'mirrors': list(DOCKER_MIRRORS),
         'imageMode': read_config()['imageMode'],
+        'dataDir': str(instance_dir()),
+        'instances': scan_instances(),
     }
 
 

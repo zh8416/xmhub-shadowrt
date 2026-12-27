@@ -8,7 +8,7 @@
 const doc = document;
 const byId = id => doc.getElementById(id);
 const client = window.XiaomiPluginClient;
-const VERSION = '1.0.3';
+const VERSION = '1.0.4';
 const API_BASE = window.__MICRO_APP_PUBLIC_PATH__ || document.baseURI;
 
 let toastTimer = null, busy = false;
@@ -280,10 +280,13 @@ function renderImages() {
     const status = ready ? pill('已就绪', 'ok') : pill('未下载', 'neutral');
     const meta = ready
       ? esc(info.sizeMB ? info.sizeMB + ' MB' : '') +
-        (info.created ? ' · ' + esc(info.created.replace('T', ' ')) : '')
-      : esc(item.desc);
+        (info.created ? ' · ' + esc(info.created.replace('T', ' ')) : '') +
+        (info.backupMB ? ' · 机械盘备份 ' + esc(info.backupMB) + ' MB' : '')
+      : esc(item.desc) + (info.backupMB ? ' · 机械盘备份 ' + esc(info.backupMB) + ' MB' : '');
     const btns = ready
-      ? '<button type="button" class="hg-btn hg-btn-glass hg-btn-sm" data-image-delete="' + item.key + '"' +
+      ? '<button type="button" class="hg-btn hg-btn-glass hg-btn-sm" data-image-backup="' + item.key + '"' +
+        (busy ? ' disabled' : '') + '>' + icon('download', 14) + ' 备份到机械盘</button>' +
+        '<button type="button" class="hg-btn hg-btn-glass hg-btn-sm" data-image-delete="' + item.key + '"' +
         (busy ? ' disabled' : '') + '>' + icon('trash', 14) + ' 删除</button>'
       : '<button type="button" class="hg-btn hg-btn-glass hg-btn-sm" data-image-download="' + item.key + '"' +
         (busy ? ' disabled' : '') + '>' + icon('download', 14) + ' 下载</button>';
@@ -355,8 +358,41 @@ function renderCapabilities() {
     infoRow('内核桥接支持', cap.bridge ? pill('支持', 'ok') : pill('不支持', 'danger')),
     infoRow('安装前网络快照', cap.baseline ? pill('已保存', 'ok') : pill('安装时自动保存', 'neutral')),
     infoRow('默认镜像来源', esc(imageText)),
+    infoRow('分身数据目录', '<span class="hg-tabular-nums">' + esc(cap.dataDir || '—') + '</span>'),
     infoRow('系统版本', '<span class="hg-tabular-nums">' + esc(cap.kernel || '—') + '</span>'),
-  ].join('');
+  ].join('') + (cap.instances || []).map(inst =>
+    infoRow('历史分身数据 · ' + esc(inst.dataDir),
+      (inst.current ? pill('当前实例', 'ok') :
+        '<button type="button" class="hg-btn hg-btn-glass hg-btn-sm" data-adopt="' +
+        esc(inst.dataDir) + '">接管并载入配置</button>') +
+      (inst.hasImageBackup ? ' ' + pill('含离线镜像', 'ok') : '') +
+      (inst.hasConfig ? ' ' + pill('含历史配置', 'ok') : ''))
+  ).join('');
+}
+
+async function loadCleanupPreview() {
+  const box = byId('cleanupPreview');
+  if (!box) return;
+  try {
+    const data = await api('cleanup_preview');
+    const containers = data.containers || [];
+    const images = data.images || [];
+    const rows = [
+      infoRow('将删除的相关容器', containers.length
+        ? containers.map(c => esc(c.name) + '（' + esc(c.reason) + '）').join('；')
+        : '<span class="hg-field-hint">未发现相关容器</span>'),
+      infoRow('将删除的相关镜像', images.length
+        ? '<span class="hg-tabular-nums">' + images.map(esc).join('；') + '</span>'
+        : '<span class="hg-field-hint">未发现相关镜像</span>'),
+      infoRow('将保留的机械盘数据', '<span class="hg-tabular-nums">' +
+        esc(data.dataDir || '—') + '</span>'),
+    ];
+    box.innerHTML = rows.join('');
+    byId('uninstallPill').textContent = containers.length || images.length
+      ? '发现 ' + containers.length + ' 个容器 · ' + images.length + ' 个镜像' : '无可清理资源';
+  } catch (exc) {
+    box.innerHTML = '<p class="hg-field-hint">' + esc(exc.message || '识别失败，请刷新重试') + '</p>';
+  }
 }
 
 /* ---------- 事件与轮询 ---------- */
@@ -364,7 +400,7 @@ function renderCapabilities() {
 function setBusy(flag) {
   busy = flag;
   ['btnSaveConfig', 'btnPrepare', 'btnInstall', 'btnUninstall',
-   'btnStart', 'btnStop', 'btnRestart', 'btnRollback',
+   'btnStart', 'btnStop', 'btnRestart', 'btnRollback', 'btnCleanup',
    'editSaveOnly', 'editSaveRestart'].forEach(id => {
     const el = byId(id);
     if (el) el.disabled = flag;
@@ -404,6 +440,7 @@ function switchPage(page) {
   if (window.scrollTo) window.scrollTo(0, 0);
   const port = byId('shadowrtScrollport');
   if (port) port.scrollTop = 0;
+  if (page === 'uninstall') loadCleanupPreview();
 }
 
 function closeInstanceEditor() {
@@ -488,6 +525,26 @@ function bindEvents() {
     }
     if (ev.target.closest('[data-edit-instance]')) { openInstanceEditor(); return; }
     if (ev.target.closest('[data-instance-close]')) { closeInstanceEditor(); return; }
+    const adopt = ev.target.closest('[data-adopt]');
+    if (adopt && !adopt.disabled) {
+      const dir = adopt.getAttribute('data-adopt') || '';
+      if (window.confirm('确认接管历史分身数据？\n' + dir + '\n当前配置将被该历史实例的配置替换。')) {
+        runAction('adopt_instance', { dataDir: dir }, '正在载入历史分身配置…').then(() => {
+          configLoaded = false;
+          api('capabilities').then(cap => {
+            window.__shadowrtCaps = cap;
+            renderCapabilities();
+          }).catch(() => {});
+        });
+      }
+      return;
+    }
+    const bk = ev.target.closest('[data-image-backup]');
+    if (bk && !bk.disabled) {
+      runAction('backup_image', { imageMode: bk.getAttribute('data-image-backup') },
+                '正在把镜像备份到机械盘，约需 1–2 分钟…');
+      return;
+    }
     const dl = ev.target.closest('[data-image-download]');
     if (dl && !dl.disabled) {
       runAction('prepare_image', { imageMode: dl.getAttribute('data-image-download') },
@@ -545,6 +602,10 @@ function bindEvents() {
     runAction('restart', {}, '正在重启分身…'));
   byId('btnRollback').addEventListener('click', () =>
     runAction('rollback', {}, '正在恢复宿主网络…'));
+  byId('btnCleanup').addEventListener('click', () => {
+    if (!window.confirm('确认执行一键清理？\n将还原宿主网络，并删除所有使用 ShadoWRT 镜像的容器与镜像、清理插件状态与兜底单元；机械盘分身数据会保留。')) return;
+    runAction('cleanup', {}, '正在执行一键清理，请耐心等待…');
+  });
 
   byId('editSaveOnly').addEventListener('click', async () => {
     if (busy) return;

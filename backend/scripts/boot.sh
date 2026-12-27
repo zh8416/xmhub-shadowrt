@@ -34,7 +34,11 @@ else
   IP_MODE=static
   [ -f "$STATE/config.env" ] && . "$STATE/config.env"
   log "enabled=1 mode=$MODE, re-applying bridge (ip_mode=$IP_MODE)"
-  /bin/sh "$BASE/apply.sh" "$IP_MODE" >> "$LOG" 2>&1 || \
+  if ! /bin/sh "$BASE/apply.sh" "$IP_MODE" >> "$LOG" 2>&1; then
     /bin/sh "$BASE/rollback.sh" >> "$LOG" 2>&1
+    echo 0 > "$STATE/enabled"
+    echo baseline > "$STATE/mode"
+    log "boot re-apply failed, disabled auto-retry to avoid network flapping"
+  fi
 fi
 log "=== BOOT CHECK DONE ==="

@@ -53,12 +53,18 @@ ip link set "$NIC" up >/dev/null 2>&1
 # 3) Restore baseline address and default route with retries (BusyBox ip may reject
 # L3 changes while docker is still tearing down the bridge).
 i=0
-while [ "$i" -lt 12 ]; do
+while [ "$i" -lt 20 ]; do
   ip -4 addr show dev "$NIC" | awk '/inet / {print $2}' | while read -r a; do
     [ "$a" = "$HOST_IP" ] || ip addr del "$a" dev "$NIC" >/dev/null 2>&1
   done
   ip -4 addr show dev "$NIC" | grep -q "$HOST_IP" || \
     ip addr add "$HOST_IP" dev "$NIC" >/dev/null 2>&1
+  ip route show | grep '^default ' | while read -r line; do
+    case "$line" in
+      "default via $GW dev $NIC"*"metric $METRIC"*) ;;
+      *) ip route del default ${line#default } >/dev/null 2>&1 ;;
+    esac
+  done
   ip route replace default via "$GW" dev "$NIC" src "$HOST_SRC" metric "$METRIC" >/dev/null 2>&1
   ip route show | grep '^default ' | grep -q "default via $GW dev $NIC .* metric $METRIC" && break
   i=$((i + 1))
